@@ -255,14 +255,29 @@ impl Store {
     }
 
     /// Settings-page "reset": drops every device-settings row and the settings
-    /// and queue files. Credentials are wiped separately via
-    /// [`crate::CredentialStore::delete_all`]; the legacy-import marker stays
-    /// so Flutter data is not re-imported.
+    /// and queue files, and marks all legacy imports completed so wiped data
+    /// or credentials are never re-imported from Flutter files on next launch.
     pub fn wipe_user_data(&self) -> Result<()> {
-        self.db
-            .lock()
-            .execute("DELETE FROM device_settings", [])
-            .map_err(sql_err)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+            .to_string();
+        {
+            let conn = self.db.lock();
+            conn.execute("DELETE FROM device_settings", [])
+                .map_err(sql_err)?;
+            for marker in [
+                crate::legacy::LEGACY_IMPORT_MARKER,
+                crate::legacy::LEGACY_CRED_FILE_IMPORT_MARKER,
+                crate::legacy::LEGACY_SECRETS_IMPORT_MARKER,
+            ] {
+                conn.execute(
+                    "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO NOTHING",
+                    params![marker, now],
+                )
+                .map_err(sql_err)?;
+            }
+        }
         fsutil::remove_if_exists(&self.settings_path())?;
         fsutil::remove_if_exists(&self.queue_path())
     }
@@ -309,22 +324,24 @@ fn upsert_device_settings(conn: &Connection, s: &DeviceSettings, replace: bool) 
 }
 
 fn migrate(conn: &mut Connection) -> Result<()> {
-    let current: i64 = conn
+    let target = MIGRATIONS.len() as i64;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_err)?;
+    let current: i64 = tx
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(sql_err)?;
-    let target = MIGRATIONS.len() as i64;
     if current > target {
         return Err(AppError::Storage(format!(
             "{DB_FILE} schema v{current} is newer than this build supports (v{target})"
         )));
     }
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
-        let tx = conn.transaction().map_err(sql_err)?;
         tx.execute_batch(sql).map_err(sql_err)?;
         tx.pragma_update(None, "user_version", i as i64 + 1)
             .map_err(sql_err)?;
-        tx.commit().map_err(sql_err)?;
     }
+    tx.commit().map_err(sql_err)?;
     Ok(())
 }
 

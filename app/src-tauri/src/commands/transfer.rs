@@ -76,6 +76,32 @@ pub fn transfer_enqueue_songs(state: State<'_, AppState>, device_path: String, s
     state.transfer.enqueue(songs, &device_path, None);
 }
 
+/// Resolves `song_ids` from the local library cache and enqueues them directly
+/// so selecting thousands of songs (e.g. ⌘A on Songs) never bounces all `Song`
+/// structs across IPC.
+#[tauri::command]
+pub async fn transfer_enqueue_song_ids(
+    state: State<'_, AppState>,
+    device_path: String,
+    song_ids: Vec<String>,
+) -> Result<()> {
+    let db = state.session()?.library.db().clone();
+    let songs = blocking(move || {
+        let mut out = Vec::with_capacity(song_ids.len());
+        for id in song_ids {
+            if let Some(s) = db.song(&id)? {
+                out.push(s);
+            }
+        }
+        Ok(out)
+    })
+    .await?;
+    if !songs.is_empty() {
+        state.transfer.enqueue(songs, &device_path, None);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn transfer_enqueue_album(state: State<'_, AppState>, device_path: String, album_id: String) -> Result<()> {
     let album = state.session()?.library.album(&album_id).await?;
@@ -178,8 +204,8 @@ pub fn transfer_clear_completed(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub fn transfer_tasks(state: State<'_, AppState>) -> Arc<Vec<TransferTask>> {
-    state.transfer.tasks()
+pub async fn transfer_tasks(state: State<'_, AppState>) -> Result<Arc<Vec<TransferTask>>> {
+    Ok(state.transfer.tasks())
 }
 
 #[tauri::command]
@@ -188,11 +214,11 @@ pub fn transfer_paused(state: State<'_, AppState>) -> TransferPausedState {
 }
 
 #[tauri::command]
-pub fn queue_album_status(state: State<'_, AppState>) -> HashMap<String, QueueItemStatus> {
-    state.transfer.queue_album_status()
+pub async fn queue_album_status(state: State<'_, AppState>) -> Result<HashMap<String, QueueItemStatus>> {
+    Ok(state.transfer.queue_album_status())
 }
 
 #[tauri::command]
-pub fn queue_song_status(state: State<'_, AppState>) -> HashMap<String, QueueItemStatus> {
-    state.transfer.queue_song_status()
+pub async fn queue_song_status(state: State<'_, AppState>) -> Result<HashMap<String, QueueItemStatus>> {
+    Ok(state.transfer.queue_song_status())
 }

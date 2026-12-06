@@ -35,9 +35,10 @@
     ];
     api
       .serversList()
-      .then(({ selectedId }) => {
+      .then(({ selectedId, sessionError }) => {
         // A server-changed event that raced this fetch is newer; keep it.
         if (!pushed) session.serverId = selectedId;
+        if (sessionError) toast(sessionError, { kind: 'error' });
       })
       .catch((e: unknown) => console.warn('servers_list failed', e))
       .finally(() => (serversLoaded = true));

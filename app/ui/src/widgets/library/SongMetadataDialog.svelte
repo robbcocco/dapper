@@ -55,7 +55,7 @@
     }
     for (const k of numKeys) {
       const v = form[k].trim();
-      if (v !== base[k] && v !== '') out[k] = Number(v);
+      if (v !== base[k]) out[k] = v === '' ? 0 : Number(v);
     }
     return out;
   }

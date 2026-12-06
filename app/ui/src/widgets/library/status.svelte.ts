@@ -6,6 +6,7 @@ import { devices } from '../../lib/stores/devices.svelte';
 import { session } from '../../lib/stores/session.svelte';
 
 const idle: QueueItemStatus = { active: false, queued: false };
+const SYNC_DEBOUNCE_MS = 1200;
 
 /**
  * Shared library-row status: transfer-queue membership (queueAlbumStatusProvider /
@@ -14,10 +15,10 @@ const idle: QueueItemStatus = { active: false, queued: false };
  * `manifest-revision`. Sync maps are only computed while a view watches them.
  */
 class LibraryStatus {
-  queueAlbums = $state<Record<string, QueueItemStatus>>({});
-  queueSongs = $state<Record<string, QueueItemStatus>>({});
-  albumSync = $state<Record<string, AlbumSyncStatus>>({});
-  artistSync = $state<Record<string, ArtistSyncStatus>>({});
+  queueAlbums = $state.raw<Record<string, QueueItemStatus>>({});
+  queueSongs = $state.raw<Record<string, QueueItemStatus>>({});
+  albumSync = $state.raw<Record<string, AlbumSyncStatus>>({});
+  artistSync = $state.raw<Record<string, ArtistSyncStatus>>({});
   /** Bumped on every `library-changed`; read inside load effects to refetch. */
   libraryRev = $state(0);
   /** Latest `manifest-revision`. */
@@ -48,6 +49,64 @@ class LibraryStatus {
 
 export const libraryStatus = new LibraryStatus();
 
+/**
+ * Coalesces sync-status walks: at most one IPC call in flight, with a dirty flag
+ * so bursts of manifest revisions during bulk transfers don't pile up device walks.
+ */
+function createSyncLoader<T>(
+  fetch: (path: string) => Promise<T>,
+  apply: (value: T) => void,
+  label: string,
+) {
+  let inflight = false;
+  let dirty = false;
+  let activePath: string | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function runNow(path: string): void {
+    if (inflight) {
+      dirty = true;
+      return;
+    }
+    inflight = true;
+    dirty = false;
+    fetch(path)
+      .then((res) => {
+        if (activePath === path) apply(res);
+      })
+      .catch((e: unknown) => console.warn(`library status: ${label} failed`, e))
+      .finally(() => {
+        inflight = false;
+        if (dirty && activePath !== null) {
+          dirty = false;
+          schedule(activePath, SYNC_DEBOUNCE_MS);
+        }
+      });
+  }
+
+  function schedule(path: string, delayMs: number): void {
+    activePath = path;
+    clearTimeout(timer);
+    if (delayMs === 0) {
+      runNow(path);
+    } else {
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (activePath === path) runNow(path);
+      }, delayMs);
+    }
+  }
+
+  function clear(): void {
+    activePath = null;
+    dirty = false;
+    clearTimeout(timer);
+    timer = undefined;
+  }
+
+  return { schedule, clear };
+}
+
 function loadQueue(): void {
   Promise.all([api.queueAlbumStatus(), api.queueSongStatus()])
     .then(([albums, songs]) => {
@@ -75,43 +134,53 @@ $effect.root(() => {
     loadQueue();
   });
 
+  const albumLoader = createSyncLoader(
+    (path) => api.deviceAlbumSync(path),
+    (m) => (libraryStatus.albumSync = m),
+    'album sync',
+  );
+  let lastAlbumPath: string | null = null;
   $effect(() => {
     const path = devices.selected?.path ?? null;
     void libraryStatus.manifestRev;
     void libraryStatus.libraryRev;
     if (path === null || libraryStatus.albumSyncWatchers === 0) {
+      albumLoader.clear();
       if (path === null) libraryStatus.albumSync = {};
+      lastAlbumPath = null;
       return;
     }
-    let stale = false;
-    api
-      .deviceAlbumSync(path)
-      .then((m) => {
-        if (!stale) libraryStatus.albumSync = m;
-      })
-      .catch((e: unknown) => console.warn('library status: album sync failed', e));
-    return () => (stale = true);
+    const immediate = path !== lastAlbumPath;
+    lastAlbumPath = path;
+    albumLoader.schedule(path, immediate ? 0 : SYNC_DEBOUNCE_MS);
   });
 
+  const artistLoader = createSyncLoader(
+    (path) => api.deviceArtistSync(path),
+    (m) => (libraryStatus.artistSync = m),
+    'artist sync',
+  );
+  let lastArtistPath: string | null = null;
   $effect(() => {
     const path = devices.selected?.path ?? null;
     void libraryStatus.manifestRev;
     void libraryStatus.libraryRev;
     if (path === null || libraryStatus.artistSyncWatchers === 0) {
+      artistLoader.clear();
       if (path === null) libraryStatus.artistSync = {};
+      lastArtistPath = null;
       return;
     }
-    let stale = false;
-    api
-      .deviceArtistSync(path)
-      .then((m) => {
-        if (!stale) libraryStatus.artistSync = m;
-      })
-      .catch((e: unknown) => console.warn('library status: artist sync failed', e));
-    return () => (stale = true);
+    const immediate = path !== lastArtistPath;
+    lastArtistPath = path;
+    artistLoader.schedule(path, immediate ? 0 : SYNC_DEBOUNCE_MS);
   });
 
-  return () => subs.forEach((s) => void s.then((un) => un()));
+  return () => {
+    albumLoader.clear();
+    artistLoader.clear();
+    subs.forEach((s) => void s.then((un) => un()));
+  };
 });
 
 /**
@@ -119,7 +188,7 @@ $effect.root(() => {
  * component init; refetches when the ids, the selected device or a manifest changes.
  */
 export class SongPresence {
-  #present = $state<Record<string, boolean>>({});
+  #present = $state.raw<Record<string, boolean>>({});
 
   constructor(ids: () => readonly string[]) {
     $effect(() => {

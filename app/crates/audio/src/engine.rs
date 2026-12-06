@@ -18,6 +18,7 @@ const TICK: Duration = Duration::from_millis(250);
 
 pub(crate) enum Command {
     SetQueue(Vec<Song>, usize),
+    Jump(usize),
     PlaySong(Box<Song>),
     TogglePlayPause,
     Next,
@@ -126,6 +127,11 @@ impl Engine {
                 self.queue.set_queue(songs, start);
                 self.start_current();
             }
+            Command::Jump(index) => {
+                if self.queue.jump(index) {
+                    self.start_current();
+                }
+            }
             Command::PlaySong(song) => {
                 self.queue.play_song(*song);
                 self.start_current();
@@ -137,8 +143,8 @@ impl Engine {
                 }
             }
             Command::Previous => match self.queue.previous(self.current_position()) {
-                PreviousAction::SeekToStart => self.seek(Duration::ZERO),
-                PreviousAction::PlayCurrent => self.start_current(),
+                PreviousAction::SeekToStart if self.track.is_some() => self.seek(Duration::ZERO),
+                PreviousAction::SeekToStart | PreviousAction::PlayCurrent => self.start_current(),
                 PreviousAction::None => {}
             },
             Command::Seek(position) => self.seek(position),

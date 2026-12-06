@@ -3,14 +3,14 @@ use std::sync::Arc;
 use dapper_domain::{
     Album, AppError, Artist, Genre, Lyrics, MbReleaseGroup, Playlist, Result, SearchResults, Song,
 };
-use dapper_library::{AlbumSort, SearchLimits, SongSort, SortDir};
+use dapper_library::{AlbumSort, SearchLimits, SongFieldUpdates, SongSort, SortDir};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tauri::State;
 
 use crate::events;
 use crate::session::Session;
-use crate::state::{AppState, SyncStatus};
+use crate::state::{AppState, SyncStatus, blocking};
 
 /// Server page size used when listing every song id before the first sync.
 pub(crate) const SERVER_PAGE: i64 = 500;
@@ -235,7 +235,23 @@ pub async fn playlist_delete(state: State<'_, AppState>, id: String) -> Result<(
 
 #[tauri::command]
 pub async fn song_update(state: State<'_, AppState>, song_id: String, fields: SongUpdateFields) -> Result<()> {
-    session(&state)?.navidrome.update_song(&song_id, &fields.into_json()).await?;
+    let s = session(&state)?;
+    // 0 clears numeric fields in Navidrome (matching SongMetadataDialog).
+    let updates = SongFieldUpdates {
+        title: fields.title.clone(),
+        artist: fields.artist.clone(),
+        album: fields.album.clone(),
+        album_artist: fields.album_artist.clone(),
+        genre: fields.genre.clone(),
+        year: fields.year.map(|v| (v > 0).then_some(v as i32)),
+        track: fields.track.map(|v| (v > 0).then_some(v as i32)),
+        disc_number: fields.disc.map(|v| (v > 0).then_some(v as i32)),
+    };
+    s.navidrome.update_song(&song_id, &fields.into_json()).await?;
+    let db = s.library.db().clone();
+    let id_for_db = song_id.clone();
+    blocking(move || db.update_song_fields(&id_for_db, &updates)).await?;
+    s.api.invalidate_albums();
     events::library_changed(&state.app);
     Ok(())
 }
@@ -252,6 +268,7 @@ pub async fn mb_search_release_groups(
 async fn set_album_cover(state: &AppState, album_id: &str, image: Vec<u8>) -> Result<()> {
     let s = session(state)?;
     s.navidrome.upload_album_cover(album_id, image).await?;
+    s.api.invalidate_albums();
     if let Ok(album) = s.library.album(album_id).await
         && let Some(cover) = album.cover_art_id
     {

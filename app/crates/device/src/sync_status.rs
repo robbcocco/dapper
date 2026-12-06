@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use dapper_domain::{Album, AlbumSyncStatus, Artist, ArtistSyncStatus, DeviceSettings, FolderStructure, Song};
 use dapper_paths::{artist_folder, build_album_folder};
 
-use crate::manifest::{AlbumManifest, MANIFEST_FILENAME, is_audio_file, read_manifest, song_exists_on_device};
+use crate::manifest::{is_audio_file, read_manifest, song_exists_on_device};
 
 fn entries(dir: &Path, want_dir: bool) -> Vec<PathBuf> {
     fs::read_dir(dir)
@@ -27,7 +27,7 @@ fn entries(dir: &Path, want_dir: bool) -> Vec<PathBuf> {
 /// Walks `<root>/<artist>/<album>` and returns each album folder's status
 /// keyed by folder path. `folder_expected` supplies the library song count
 /// per folder, used when a manifest lacks `expectedSongCount`. Folders with
-/// no songs are absent from the map. Manifests are read uncached.
+/// no songs are absent from the map. Uses the process-wide manifest cache.
 pub fn scan_album_folders(root: &Path, folder_expected: &HashMap<String, i64>) -> HashMap<String, AlbumSyncStatus> {
     let mut out = HashMap::new();
     for artist in entries(root, true) {
@@ -46,8 +46,8 @@ fn status(count: i64, expected: i64) -> AlbumSyncStatus {
 }
 
 fn folder_status(folder: &Path, expected_fallback: Option<i64>) -> Option<AlbumSyncStatus> {
-    // A corrupt manifest falls back to counting files.
-    if let Some(m) = fs::read(folder.join(MANIFEST_FILENAME)).ok().and_then(|b| AlbumManifest::parse(&b)) {
+    // A corrupt or missing manifest falls back to counting files.
+    if let Some(m) = read_manifest(folder) {
         let count = m.songs.len() as i64;
         if count == 0 {
             return None;
@@ -102,16 +102,24 @@ pub fn artist_sync_statuses(
                 let (mut green, mut any) = (0i64, 0i64);
                 for sub in entries(&dir, true) {
                     let manifest = read_manifest(&sub);
+                    let expected = manifest
+                        .as_ref()
+                        .and_then(|m| m.expected_song_count)
+                        .or_else(|| folder_song_count.get(sub.to_string_lossy().as_ref()).copied());
+                    if let (Some(m), Some(e)) = (&manifest, expected) {
+                        if m.songs.is_empty() {
+                            continue;
+                        }
+                        any += 1;
+                        green += i64::from(m.songs.len() as i64 >= e);
+                        continue;
+                    }
                     let audio = entries(&sub, false).iter().filter(|p| is_audio_file(p)).count();
                     let count = manifest.as_ref().map_or(audio, |m| m.songs.len());
                     if count == 0 {
                         continue;
                     }
                     any += 1;
-                    let expected = manifest
-                        .as_ref()
-                        .and_then(|m| m.expected_song_count)
-                        .or_else(|| folder_song_count.get(sub.to_string_lossy().as_ref()).copied());
                     match (expected, &manifest) {
                         (Some(e), _) => green += i64::from(count as i64 >= e),
                         (None, Some(m)) if !m.songs.is_empty() => green += i64::from(m.songs.len() >= audio),
@@ -151,6 +159,7 @@ pub fn song_presence(settings: &DeviceSettings, songs: &[Song]) -> HashMap<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::MANIFEST_FILENAME;
     use crate::test_support::{album, song};
     use serde_json::json;
 

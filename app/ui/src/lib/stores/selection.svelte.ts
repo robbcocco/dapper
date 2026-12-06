@@ -67,17 +67,7 @@ class SelectionStore {
     for (let i = Math.min(anchor, toIndex); i <= Math.max(anchor, toIndex); i++) next.add(ordered[i]!);
     this.#set(scopeKey, next, scoped ? this.anchorIndex : null);
   }
-  /** Row click dispatch: shift → range, ⌘/Ctrl → toggle, else select-only. */
-  click(scopeKey: string, ordered: readonly string[], index: number, e: MouseEvent | KeyboardEvent): void {
-    const id = ordered[index];
-    if (id === undefined) return;
-    if (e.shiftKey) this.selectRange(scopeKey, ordered, index);
-    else if (isMac ? e.metaKey : e.ctrlKey) this.toggle(scopeKey, id, index);
-    else this.selectOnly(scopeKey, id, index);
-  }
 }
-
-const isMac = navigator.platform.toUpperCase().includes('MAC');
 
 export const selection = new SelectionStore();
 

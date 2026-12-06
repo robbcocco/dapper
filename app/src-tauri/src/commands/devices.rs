@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
-use dapper_device::{DeviceEntry, LibrarySyncPlan, Progress, ScanReport, ScrobbleImportResult};
+use dapper_device::{DeviceEntry, LibrarySyncPlan, Progress, PrunePreview, ScanReport, ScrobbleImportResult};
 use dapper_domain::{
     AlbumSyncStatus, AppError, ArtistSyncStatus, ConnectedDevice, DeviceSettings, EjectResult, LibraryReader,
     Result,
@@ -27,10 +28,18 @@ pub async fn import_scrobbles(state: &AppState, device_path: &str) -> Result<Opt
     Ok(result.has_work().then_some(result))
 }
 
-/// `device_path/rel_path`, refusing anything that resolves outside the device.
+/// `device_path/rel_path`, refusing anything that resolves outside the device
+/// (including `..`, absolute paths, Windows drive-relative paths like `C:foo`,
+/// and symlinks pointing outside the device root).
 fn resolve_under(device_path: &str, rel_path: &str) -> Result<PathBuf> {
+    let trimmed = rel_path.trim_start_matches(['/', '\\']);
+    if trimmed.as_bytes().get(1) == Some(&b':')
+        && trimmed.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+    {
+        return Err(AppError::Other(format!("{rel_path} is outside the device")));
+    }
     let root = Path::new(device_path).canonicalize()?;
-    let target = root.join(rel_path.trim_start_matches(['/', '\\'])).canonicalize()?;
+    let target = root.join(trimmed).canonicalize()?;
     if !target.starts_with(&root) {
         return Err(AppError::Other(format!("{rel_path} is outside the device")));
     }
@@ -76,6 +85,19 @@ pub async fn device_settings_all(state: State<'_, AppState>) -> Result<Vec<Devic
     blocking(move || store.all_device_settings()).await
 }
 
+/// Dry-run prune preview so the UI can show counts and ask for confirmation.
+#[tauri::command]
+pub async fn device_prune_preview(state: State<'_, AppState>, device_path: String) -> Result<PrunePreview> {
+    if state.transfer.has_active_for_device(&device_path) {
+        return Err(AppError::Other(
+            "Transfers to this device are active. Pause or wait for them to finish first.".into(),
+        ));
+    }
+    let library = state.session()?.library.clone();
+    let settings = device_settings(&state, &device_path).await?;
+    dapper_device::preview_prune_device(&settings, &library).await
+}
+
 /// Scan (manifest backfill + duplicate report), then the optional prune and
 /// tag clean, in the order the Flutter scan dialog offered them.
 #[tauri::command]
@@ -86,12 +108,31 @@ pub async fn device_scan(
     clean_tags: bool,
     on_progress: Channel<Progress>,
 ) -> Result<ScanReport> {
+    if state.transfer.has_active_for_device(&device_path) {
+        return Err(AppError::Other(
+            "Transfers to this device are active. Pause or wait for them to finish before scanning.".into(),
+        ));
+    }
     let library = state.session()?.library.clone();
     let settings = device_settings(&state, &device_path).await?;
+    let cancel = state.begin_device_scan();
+    struct ScanGuard<'a> {
+        state: &'a AppState,
+        flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl Drop for ScanGuard<'_> {
+        fn drop(&mut self) {
+            self.state.finish_device_scan(&self.flag);
+        }
+    }
+    let _guard = ScanGuard { state: &state, flag: cancel.clone() };
     let send = |p: Progress| {
         let _ = on_progress.send(p);
     };
-    let mut report = dapper_device::scan_device(&settings, &library, send).await?;
+    let mut report = dapper_device::scan_device_cancellable(&settings, &library, send, &cancel).await?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(AppError::Cancelled);
+    }
     if prune {
         report.prune = Some(dapper_device::prune_device(&settings, &library, send).await?);
     }
@@ -100,6 +141,11 @@ pub async fn device_scan(
     }
     dapper_device::clear_device_caches();
     Ok(report)
+}
+
+#[tauri::command]
+pub fn device_scan_cancel(state: State<'_, AppState>) {
+    state.cancel_device_scan();
 }
 
 #[tauri::command]
@@ -209,4 +255,32 @@ pub async fn open_full_disk_access_settings() -> Result<()> {
     }
     #[cfg(not(target_os = "macos"))]
     Err(AppError::Other("Full Disk Access is a macOS setting".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_under_blocks_escapes_drive_prefix_and_symlinks() {
+        let outer = tempfile::tempdir().unwrap();
+        let dev = outer.path().join("dev");
+        let sub = dev.join("Music");
+        let outside = outer.path().join("secret");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let dev_s = dev.to_string_lossy();
+
+        assert!(resolve_under(&dev_s, "").is_ok());
+        assert!(resolve_under(&dev_s, "Music").is_ok());
+        assert!(resolve_under(&dev_s, "/Music").is_ok());
+        assert!(resolve_under(&dev_s, "../secret").is_err());
+        assert!(resolve_under(&dev_s, "Music/../../secret").is_err());
+        assert!(resolve_under(&dev_s, "C:foo").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, dev.join("escape")).unwrap();
+            assert!(resolve_under(&dev_s, "escape").is_err());
+        }
+    }
 }

@@ -27,6 +27,27 @@
   let playlist = $state<Playlist | null>(null);
   let error = $state<unknown>(null);
   let reload = $state(0);
+  let removing = $state(false);
+
+  async function removeAt(playlistId: string, index: number): Promise<void> {
+    if (removing || !playlist) return;
+    removing = true;
+    const prev = playlist;
+    const removed = prev.songs[index];
+    playlist = {
+      ...prev,
+      songs: prev.songs.filter((_, j) => j !== index),
+      songCount: Math.max(0, prev.songCount - 1),
+      duration: Math.max(0, prev.duration - (removed?.duration ?? 0)),
+    };
+    try {
+      await playlists.removeSong(playlistId, index);
+    } catch {
+      playlist = prev;
+    } finally {
+      removing = false;
+    }
+  }
 
   // Refetch on open, retry, and every playlist mutation / library change.
   $effect(() => {
@@ -159,7 +180,7 @@
           {scopeKey}
           allSongs={songs}
           onTap={() => playSongs(songs, i)}
-          onRemove={() => void playlists.removeSong(p.id, i)}
+          onRemove={removing ? undefined : () => void removeAt(p.id, i)}
         >
           {#snippet trailing()}
             <SongSyncDot songId={song.id} onDevice={presence.has(song.id)} />

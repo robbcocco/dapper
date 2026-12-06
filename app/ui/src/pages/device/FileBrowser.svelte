@@ -35,9 +35,16 @@
   const rootError = $derived(tree.errors.get(tree.root));
 
   // Transfers and prunes change the device; re-list open folders without collapsing them.
+  let alive = true;
   let unlisten: (() => void) | undefined;
-  void api.onManifestRevision(() => void tree.reload()).then((u) => (unlisten = u));
-  onDestroy(() => unlisten?.());
+  void api.onManifestRevision(() => void tree.reload()).then((u) => {
+    if (alive) unlisten = u;
+    else u();
+  });
+  onDestroy(() => {
+    alive = false;
+    unlisten?.();
+  });
 
   function summary(entries: DeviceEntry[]): string {
     let dirs = 0;

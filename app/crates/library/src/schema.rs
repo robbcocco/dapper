@@ -1,8 +1,15 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 /// Ordered migrations; index + 1 is the `user_version` a database reaches
 /// after applying the entry.
-const MIGRATIONS: &[&str] = &[r#"
+///
+/// IMPORTANT: `songs`, `albums`, and `artists` use `id TEXT PRIMARY KEY` with
+/// implicit SQLite `rowid`s referenced by the external-content FTS5 tables
+/// (`content_rowid='rowid'`). Never run `VACUUM` on this database without
+/// immediately rebuilding all FTS5 indexes, as `VACUUM` renumbers implicit
+/// rowids and would silently corrupt full-text search results.
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE artists(
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -168,16 +175,39 @@ BEGIN
   INSERT INTO artists_fts(artists_fts, rowid, name) VALUES ('delete', old.rowid, old.name);
   INSERT INTO artists_fts(rowid, name) VALUES (new.rowid, new.name);
 END;
-"#];
+"#,
+    // v2: expression + mixed-direction indexes matching every AlbumSort/SongSort
+    // ORDER BY (ASC and DESC), eliminating USE TEMP B-TREE scans on large libraries.
+    r#"
+CREATE INDEX albums_sort_name_desc ON albums(sort_name DESC, sort_artist, id);
+CREATE INDEX albums_sort_artist_desc ON albums(sort_artist DESC, year, sort_name, id);
+CREATE INDEX albums_year_asc ON albums(year IS NULL, year ASC, sort_artist, sort_name, id);
+CREATE INDEX albums_year_desc ON albums(year IS NULL, year DESC, sort_artist, sort_name, id);
+CREATE INDEX albums_created_asc ON albums(created IS NULL, created ASC, id);
+CREATE INDEX albums_created_desc ON albums(created IS NULL, created DESC, id);
+
+CREATE INDEX songs_sort_title_desc ON songs(sort_title DESC, id);
+CREATE INDEX songs_sort_artist_desc ON songs(sort_artist DESC, sort_album, disc_number, track, id);
+CREATE INDEX songs_sort_album_desc ON songs(sort_album DESC, disc_number, track, id);
+CREATE INDEX songs_year_asc ON songs(year IS NULL, year ASC, sort_artist, sort_album, disc_number, track, id);
+CREATE INDEX songs_year_desc ON songs(year IS NULL, year DESC, sort_artist, sort_album, disc_number, track, id);
+CREATE INDEX songs_duration_desc ON songs(duration DESC, id);
+"#,
+];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
-    let version: usize =
-        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? as usize;
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
-        let tx = conn.transaction()?;
+    let target = MIGRATIONS.len() as i64;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version > target {
+        return Err(rusqlite::Error::InvalidParameterName(format!(
+            "library schema v{version} is newer than this build supports (v{target})"
+        )));
+    }
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", (i + 1) as i64)?;
-        tx.commit()?;
     }
+    tx.commit()?;
     Ok(())
 }

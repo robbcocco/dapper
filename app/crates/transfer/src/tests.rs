@@ -659,6 +659,7 @@ async fn download_concurrency_follows_app_settings() {
             transfer_concurrency: 2,
         })
         .unwrap();
+    env.svc.set_transfer_concurrency(2);
     let songs: Vec<Song> = (1..=6)
         .map(|i| song(&format!("k{i}"), i, &format!("T{i}")))
         .collect();
@@ -717,4 +718,113 @@ async fn shutdown_aborts_without_touching_statuses() {
 
     let restarted = service(&env.support, &env.store);
     assert_eq!(restarted.tasks()[0].status, TransferStatus::Queued);
+}
+
+#[tokio::test]
+async fn synchronous_methods_work_outside_tokio_runtime() {
+    let env = Env::new().await;
+    let s = song("ext1", 1, "External");
+    env.mount_song(&s, b"audio", 0).await;
+    env.connect();
+
+    let svc = Arc::new(env.svc);
+    let dev = env.device.clone();
+    let s_clone = s.clone();
+    let svc_t = svc.clone();
+    std::thread::spawn(move || {
+        // Must not panic with "there is no reactor running".
+        svc_t.enqueue(vec![s_clone], &dev, None);
+        svc_t.pause(Some(&dev));
+        svc_t.resume(Some(&dev));
+        svc_t.retry_all_failed(Some(&dev));
+    })
+    .join()
+    .unwrap();
+
+    wait_for("completed from external thread", || {
+        svc.tasks()
+            .first()
+            .is_some_and(|t| t.status == TransferStatus::Completed)
+    })
+    .await;
+    let id = svc.tasks()[0].id.clone();
+    // Cancelling a completed task leaves it Completed.
+    let svc_t = svc.clone();
+    std::thread::spawn(move || svc_t.cancel(&id)).join().unwrap();
+    assert_eq!(svc.tasks()[0].status, TransferStatus::Completed);
+}
+
+#[tokio::test]
+async fn reset_allows_subsequent_transfers_and_clears_paused() {
+    let env = Env::new().await;
+    let s1 = song("r1", 1, "Before");
+    let s2 = song("r2", 2, "After");
+    env.mount_song(&s1, b"slow", 5_000).await;
+    env.mount_song(&s2, b"fast", 0).await;
+    env.connect();
+    env.svc.pause(Some(&env.device));
+    env.svc.enqueue(vec![s1], &env.device, None);
+    env.svc.reset().await;
+
+    assert!(env.svc.tasks().is_empty());
+    assert!(env.svc.paused_devices().is_empty());
+
+    env.svc.enqueue(vec![s2.clone()], &env.device, None);
+    env.wait_all(TransferStatus::Completed).await;
+    assert_eq!(std::fs::read(env.target(&s2)).unwrap(), b"fast");
+}
+
+#[tokio::test]
+async fn restored_zip_followers_without_leader_become_ready() {
+    let env = Env::new().await;
+    let s = song("zf1", 1, "Orphan Follower");
+    env.mount_song(&s, b"song-bytes", 0).await;
+
+    let mut follower = TransferTask::new("f1", s.clone(), &env.device);
+    follower.zip_group_id = Some("group-1".into());
+    follower.zip_source_id = None;
+    follower.status = TransferStatus::Queued;
+    env.store.save_queue(&[follower]).unwrap();
+
+    let restarted = service(&env.support, &env.store);
+    assert!(restarted.tasks()[0].zip_group_id.is_none());
+    restarted.set_api(Some(env.api()));
+    wait_for("follower downloads per-song", || {
+        restarted
+            .tasks()
+            .first()
+            .is_some_and(|t| t.status == TransferStatus::Completed)
+    })
+    .await;
+    assert_eq!(std::fs::read(env.target(&s)).unwrap(), b"song-bytes");
+}
+
+#[tokio::test]
+async fn zip_entry_with_ellipsis_in_name_is_extracted() {
+    let env = Env::new().await;
+    let s = song("ell1", 1, "Hold On... I'm Coming");
+    let data = body(7, 4096);
+    let zip = navidrome_zip(&[("Artist/Album/01 - Hold On... I'm Coming.mp3", &data)]);
+    mount_zip(&env, "al-ell", zip, 0).await;
+    env.connect();
+    env.svc.enqueue_zip_group("al-ell", vec![s.clone()], &env.device);
+    env.wait_all(TransferStatus::Completed).await;
+    assert_eq!(std::fs::read(env.target(&s)).unwrap(), data);
+}
+
+#[test]
+fn atomic_copy_to_device_preserves_existing_on_failure_and_leaves_no_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let dst = dir.path().join("01 - Track.mp3");
+    std::fs::write(&dst, b"good-original").unwrap();
+    let missing_src = dir.path().join("does-not-exist.mp3");
+    let res = crate::fsops::copy_to_device(&missing_src, &dst, |_, _| {});
+    assert!(res.is_err());
+    assert_eq!(std::fs::read(&dst).unwrap(), b"good-original");
+    assert!(
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().ends_with(crate::fsops::PARTIAL_SUFFIX))
+    );
 }

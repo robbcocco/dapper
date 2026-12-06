@@ -6,6 +6,12 @@ use std::path::{Component, Path, PathBuf};
 
 use dapper_domain::{DeviceSettings, Playlist, Song};
 
+use crate::atomic_file::write_atomic;
+
+fn strip_newlines(s: &str) -> String {
+    s.replace(['\r', '\n'], " ")
+}
+
 /// M3U text for `songs` (each paired with its device path) as seen from
 /// `playlist_dir`. Entries use forward slashes: the target DAPs are often
 /// Android-based regardless of the host OS.
@@ -17,10 +23,10 @@ pub fn render_m3u<'a>(playlist_dir: &Path, songs: impl IntoIterator<Item = (&'a 
         let artist = song.artist.as_deref().unwrap_or("");
         buf.push_str(&format!("#EXTINF:{duration},"));
         if !artist.is_empty() {
-            buf.push_str(artist);
+            buf.push_str(&strip_newlines(artist));
             buf.push_str(" - ");
         }
-        buf.push_str(&song.title);
+        buf.push_str(&strip_newlines(&song.title));
         buf.push('\n');
         buf.push_str(&rel);
         buf.push('\n');
@@ -44,8 +50,7 @@ pub fn write_playlist_m3u(playlist: &Playlist, settings: &DeviceSettings) -> io:
     }
     let text = render_m3u(&playlist_dir, present.iter().map(|(s, p)| (*s, p.as_path())));
     fs::create_dir_all(&playlist_dir)?;
-    fs::write(&playlist_path, text)?;
-    dapper_platform::remove_macos_sidecar(&playlist_path);
+    write_atomic(&playlist_path, text.as_bytes())?;
     Ok(true)
 }
 

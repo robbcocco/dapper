@@ -19,6 +19,7 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct ServersState {
     servers: Vec<NavidromeServer>,
     selected_id: Option<String>,
+    session_error: Option<String>,
 }
 
 pub(crate) fn normalize_url(url: &str) -> String {
@@ -51,13 +52,11 @@ fn remove_server_data(support_dir: &Path, id: &str) {
 #[tauri::command]
 pub async fn servers_list(state: State<'_, AppState>) -> Result<ServersState> {
     let repo = state.servers.clone();
-    blocking(move || {
-        Ok(ServersState {
-            servers: repo.load_all()?,
-            selected_id: repo.load_selected_id()?,
-        })
-    })
-    .await
+    let active_selected = state.session.selected_id();
+    let session_error = state.session_error();
+    let (servers, persisted_selected) = blocking(move || Ok((repo.load_all()?, repo.load_selected_id()?))).await?;
+    let selected_id = active_selected.or_else(|| if session_error.is_some() { None } else { persisted_selected });
+    Ok(ServersState { servers, selected_id, session_error })
 }
 
 #[tauri::command]
@@ -139,10 +138,19 @@ pub async fn server_update(
 
 #[tauri::command]
 pub async fn server_remove(state: State<'_, AppState>, id: String) -> Result<()> {
+    if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\']) {
+        return Err(AppError::NotFound("Server not found".into()));
+    }
     let repo = state.servers.clone();
     let removed = id.clone();
     let was_current = state.session.selected_id().as_deref() == Some(id.as_str());
-    let next = blocking(move || repo.remove(&removed)).await?;
+    let next = blocking(move || {
+        if !repo.load_all()?.iter().any(|s| s.id == removed) {
+            return Err(AppError::NotFound("Server not found".into()));
+        }
+        repo.remove(&removed)
+    })
+    .await?;
     if was_current || state.session.selected_id() != next {
         state.reload_session().await?;
     } else {

@@ -5,8 +5,17 @@ use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio_util::sync::CancellationToken;
 
 use crate::http::net_err;
+use crate::subsonic_client::classify_subsonic_error;
 
 const WRITE_BUFFER: usize = 256 * 1024;
+
+fn is_envelope_content_type(resp: &reqwest::Response) -> bool {
+    resp.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+        .is_some_and(|mime| matches!(mime.as_str(), "application/json" | "text/xml" | "application/xml"))
+}
 
 /// Streams `url` into `dest` (created/truncated) chunk by chunk, never holding
 /// the body in memory. `on_progress(received, total)` fires after every chunk;
@@ -36,6 +45,18 @@ pub async fn download_to_file(
                 status.as_u16()
             )));
         }
+        // Navidrome answers download/stream errors with HTTP 200 and a JSON or
+        // XML Subsonic envelope; classify before creating the destination file.
+        if is_envelope_content_type(&resp) {
+            let body = tokio::select! {
+                _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                b = resp.bytes() => b.map_err(net_err)?,
+            };
+            return Err(classify_subsonic_error(&body).unwrap_or_else(|| AppError::Subsonic {
+                message: "Unexpected error response from server".into(),
+                code: 0,
+            }));
+        }
         let total = resp.content_length();
         let file = tokio::fs::File::create(dest).await?;
         created = true;
@@ -52,7 +73,6 @@ pub async fn download_to_file(
             on_progress(received, total);
         }
         out.flush().await?;
-        out.into_inner().sync_all().await?;
         Ok(received)
     }
     .await;
@@ -152,5 +172,47 @@ mod tests {
         )
         .await;
         assert_eq!(r, Err(AppError::Auth));
+    }
+
+    #[tokio::test]
+    async fn http_200_subsonic_error_envelope_fails_without_writing_file() {
+        let server = MockServer::start().await;
+        Mock::given(path("/missing"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Song not found"}}}"#,
+                "application/json; charset=utf-8",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(path("/bad-auth"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}"#,
+                "application/json",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(path("/xml-fail"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"<subsonic-response status="failed"><error code="70" message="Data not found"/></subsonic-response>"#,
+                "text/xml; charset=utf-8",
+            ))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("track.flac");
+        let http = reqwest::Client::new();
+
+        let r = download_to_file(&http, &format!("{}/missing", server.uri()), &dest, |_, _| {}, CancellationToken::new()).await;
+        assert_eq!(r, Err(AppError::Subsonic { message: "Song not found".into(), code: 70 }));
+        assert!(!dest.exists());
+
+        let r = download_to_file(&http, &format!("{}/bad-auth", server.uri()), &dest, |_, _| {}, CancellationToken::new()).await;
+        assert_eq!(r, Err(AppError::Auth));
+        assert!(!dest.exists());
+
+        let r = download_to_file(&http, &format!("{}/xml-fail", server.uri()), &dest, |_, _| {}, CancellationToken::new()).await;
+        assert_eq!(r, Err(AppError::Subsonic { message: "Data not found".into(), code: 70 }));
+        assert!(!dest.exists());
     }
 }

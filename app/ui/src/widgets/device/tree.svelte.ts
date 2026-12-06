@@ -84,17 +84,43 @@ export class DeviceTree {
     this.expanded = new Set(this.expanded).add(rel);
   }
 
-  /** Re-lists every expanded folder in place (device contents changed), keeping expansion. */
+  #reloading = false;
+  #reloadDirty = false;
+
+  /**
+   * Re-lists every expanded folder in place (device contents changed), serialised
+   * so overlapping reloads never clobber folders the user opened meanwhile.
+   */
   async reload(): Promise<void> {
-    const children = new Map<string, DeviceEntry[]>();
-    for (const rel of this.expanded) {
-      try {
-        children.set(rel, await this.#fetch(rel));
-      } catch {
-        // Folder vanished; it collapses and a later expand surfaces the error.
-      }
+    if (this.#reloading) {
+      this.#reloadDirty = true;
+      return;
     }
-    this.children = children;
-    this.expanded = new Set([...this.expanded].filter((r) => children.has(r)));
+    this.#reloading = true;
+    try {
+      do {
+        this.#reloadDirty = false;
+        const targets = [...this.expanded];
+        const fetched = new Map<string, DeviceEntry[]>();
+        const gone = new Set<string>();
+        for (const rel of targets) {
+          try {
+            fetched.set(rel, await this.#fetch(rel));
+          } catch {
+            gone.add(rel);
+          }
+        }
+        // Merge into current maps so folders expanded while awaiting stay open.
+        const nextChildren = new Map(this.children);
+        for (const [rel, entries] of fetched) nextChildren.set(rel, entries);
+        for (const rel of gone) nextChildren.delete(rel);
+        this.children = nextChildren;
+        if (gone.size > 0) {
+          this.expanded = new Set([...this.expanded].filter((r) => !gone.has(r)));
+        }
+      } while (this.#reloadDirty);
+    } finally {
+      this.#reloading = false;
+    }
   }
 }

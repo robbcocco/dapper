@@ -49,6 +49,11 @@ export const transferSongs = (devicePath: string, songs: Song[]): void => {
   void attempt(api.transferEnqueueSongs(devicePath, songs), 'Could not queue songs');
 };
 
+export const transferSongIds = (devicePath: string, songIds: string[]): void => {
+  if (songIds.length === 0) return;
+  void attempt(api.transferEnqueueSongIds(devicePath, songIds), 'Could not queue songs');
+};
+
 /** Full album (with songs) or undefined after surfacing the error. */
 export const fetchAlbum = (albumId: string): Promise<Album | undefined> => attempt(api.albumGet(albumId));
 

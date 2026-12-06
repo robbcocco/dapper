@@ -113,6 +113,13 @@ impl SecretBackend for Keychain {
             ((), Some(next))
         })
     }
+
+    fn delete_all(&self) -> Result<bool> {
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        self.save(&BTreeMap::new())?;
+        *guard = Some(BTreeMap::new());
+        Ok(true)
+    }
 }
 
 fn missing_entitlement(op: &str) -> AppError {

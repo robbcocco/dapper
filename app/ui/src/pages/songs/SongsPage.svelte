@@ -7,7 +7,7 @@
   import Spinner from '../../widgets/Spinner.svelte';
   import VirtualList from '../../widgets/VirtualList.svelte';
   import SelectionActionBar from '../../widgets/library/SelectionActionBar.svelte';
-  import { attempt, transferSongs } from '../../widgets/library/actions';
+  import { attempt, transferSongIds, transferSongs } from '../../widgets/library/actions';
   import { showAddToPlaylistDialog, showSongMetadataDialog } from '../../widgets/library/dialogs';
   import { libraryStatus, SongPresence } from '../../widgets/library/status.svelte';
   import { Windowed } from '../../widgets/library/windowed.svelte';
@@ -36,13 +36,15 @@
     return new Windowed<Song>((offset, limit) => api.songsWindow(offset, limit, s, d));
   });
 
+  let idsSeq = 0;
   function loadIds(): void {
+    const seq = ++idsSeq;
     const s = sort;
     const d = desc;
     api
       .songsIds(s, d)
       .then((r) => {
-        if (s === sort && d === desc) ids = r;
+        if (seq === idsSeq) ids = r;
       })
       .catch((e: unknown) => console.warn('songs: ids failed', e));
   }
@@ -99,16 +101,7 @@
     void attempt(api.playerPlayLibrary(sort, desc, index));
   }
 
-  /** Selected songs in display order, fetching any windows that aren't loaded. */
-  async function resolveSelected(): Promise<Song[]> {
-    const indices: number[] = [];
-    ids.forEach((id, i) => {
-      if (selection.isSelected(id)) indices.push(i);
-    });
-    if (indices.length === 0) return [];
-    await Promise.all(indices.map((i) => list.ensure(i, i + 1)));
-    return indices.map((i) => list.get(i)).filter((s): s is Song => s !== null);
-  }
+  const resolveSelectedIds = (): string[] => ids.filter((id) => selection.isSelected(id));
 
   function onRowClick(e: MouseEvent, index: number, song: Song | null): void {
     if (!song) return;
@@ -146,11 +139,15 @@
     if (result === null) return;
     if (result === 'play') play(index);
     else if (result.startsWith('transfer:')) {
-      const songs = isBulk ? await resolveSelected() : [song];
-      transferSongs(result.slice('transfer:'.length), songs);
-      if (isBulk) selection.clear();
+      const target = result.slice('transfer:'.length);
+      if (isBulk) {
+        transferSongIds(target, resolveSelectedIds());
+        selection.clear();
+      } else {
+        transferSongs(target, [song]);
+      }
     } else if (result === 'playlist') {
-      const songIds = isBulk ? ids.filter((id) => selection.isSelected(id)) : [song.id];
+      const songIds = isBulk ? resolveSelectedIds() : [song.id];
       showAddToPlaylistDialog(songIds);
       if (isBulk) selection.clear();
     } else if (result === 'info') showSongMetadataDialog(song);
@@ -203,7 +200,7 @@
     {:else}
       <div class="center"><Spinner /></div>
     {/if}
-    <div class="bar"><SelectionActionBar {scopeKey} {resolveSelected} /></div>
+    <div class="bar"><SelectionActionBar {scopeKey} {resolveSelectedIds} /></div>
   </div>
 </div>
 

@@ -124,7 +124,7 @@ impl DeviceSettings {
     /// Absolute music directory: `music_root_folder` (either slash style)
     /// joined onto `device_path` with the platform separator, like `p.joinAll`.
     pub fn resolved_music_root(&self) -> String {
-        let trimmed = self.music_root_folder.trim();
+        let trimmed = self.music_root_folder.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
         if trimmed.is_empty() {
             return self.device_path.clone();
         }

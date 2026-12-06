@@ -153,8 +153,15 @@ impl AlbumManifest {
     }
 }
 
-fn read_manifest_file(folder: &Path) -> Option<AlbumManifest> {
-    AlbumManifest::parse(&fs::read(folder.join(MANIFEST_FILENAME)).ok()?)
+/// Reads and parses the folder's manifest. Only `NotFound` maps to `Ok(None)`;
+/// transient I/O errors (e.g. EIO on a flaky card) are returned as `Err` so a
+/// subsequent merge never treats an unreadable manifest as empty.
+fn read_manifest_file(folder: &Path) -> io::Result<Option<AlbumManifest>> {
+    match fs::read(folder.join(MANIFEST_FILENAME)) {
+        Ok(bytes) => Ok(AlbumManifest::parse(&bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn write_manifest_file(folder: &Path, manifest: &AlbumManifest) -> io::Result<()> {
@@ -179,8 +186,10 @@ impl<V: Clone> PathCache<V> {
     }
 
     /// Cached value, else `load()` run without holding the lock (disk reads
-    /// on a slow device must not stall other lookups).
-    fn get_or_load(&self, key: &Path, load: impl FnOnce() -> V) -> V {
+    /// on a slow device must not stall other lookups). When `should_cache` is
+    /// false (e.g. a transient I/O error), the value is returned without
+    /// polluting the cache.
+    fn get_or_load_checked(&self, key: &Path, load: impl FnOnce() -> (V, bool)) -> V {
         let generation = {
             let mut s = self.state.lock();
             if let Some(v) = s.lru.get(key) {
@@ -188,7 +197,10 @@ impl<V: Clone> PathCache<V> {
             }
             s.generation
         };
-        let loaded = load();
+        let (loaded, cacheable) = load();
+        if !cacheable {
+            return loaded;
+        }
         let mut s = self.state.lock();
         if let Some(v) = s.lru.get(key) {
             return v.clone();
@@ -197,6 +209,10 @@ impl<V: Clone> PathCache<V> {
             s.lru.put(key.to_path_buf(), loaded.clone());
         }
         loaded
+    }
+
+    fn get_or_load(&self, key: &Path, load: impl FnOnce() -> V) -> V {
+        self.get_or_load_checked(key, || (load(), true))
     }
 
     fn put(&self, key: &Path, value: V) {
@@ -212,13 +228,17 @@ impl<V: Clone> PathCache<V> {
     }
 }
 
+type SyncFolderLocks = Mutex<HashMap<PathBuf, (Arc<Mutex<()>>, usize)>>;
+
 /// LRU caches of parsed manifests and album-folder existence, keyed by
 /// absolute folder path. Hit by every song row and album card on every
 /// transfer-status change, so negative results are cached too; writers
-/// update the cache together with disk.
+/// update the cache together with disk under a per-folder mutex so scan,
+/// prune and transfer writers never lose each other's updates.
 pub struct DeviceCaches {
     manifests: PathCache<Option<Arc<AlbumManifest>>>,
     folders: PathCache<bool>,
+    folder_locks: SyncFolderLocks,
 }
 
 static GLOBAL_CACHES: LazyLock<Arc<DeviceCaches>> = LazyLock::new(Arc::default);
@@ -231,7 +251,40 @@ impl Default for DeviceCaches {
 
 impl DeviceCaches {
     pub fn new() -> Self {
-        Self { manifests: PathCache::new(MANIFEST_CACHE_CAP), folders: PathCache::new(FOLDER_EXISTS_CACHE_CAP) }
+        Self {
+            manifests: PathCache::new(MANIFEST_CACHE_CAP),
+            folders: PathCache::new(FOLDER_EXISTS_CACHE_CAP),
+            folder_locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Runs `f` while holding the per-folder manifest write lock.
+    pub fn with_folder_lock<R>(&self, folder: &Path, f: impl FnOnce() -> R) -> R {
+        struct Lease<'a> {
+            locks: &'a SyncFolderLocks,
+            key: PathBuf,
+        }
+        impl Drop for Lease<'_> {
+            fn drop(&mut self) {
+                let mut map = self.locks.lock();
+                if let Some((_, users)) = map.get_mut(&self.key) {
+                    *users -= 1;
+                    if *users == 0 {
+                        map.remove(&self.key);
+                    }
+                }
+            }
+        }
+        let key = folder.to_path_buf();
+        let lock = {
+            let mut map = self.folder_locks.lock();
+            let (lock, users) = map.entry(key.clone()).or_default();
+            *users += 1;
+            lock.clone()
+        };
+        let _lease = Lease { locks: &self.folder_locks, key };
+        let _guard = lock.lock();
+        f()
     }
 
     /// The process-wide caches used by the free functions in this module.
@@ -240,8 +293,15 @@ impl DeviceCaches {
     }
 
     /// Cached manifest of `folder`; `None` when absent or unreadable.
+    /// Transient I/O errors are not negatively cached.
     pub fn read_manifest(&self, folder: &Path) -> Option<Arc<AlbumManifest>> {
-        self.manifests.get_or_load(folder, || read_manifest_file(folder).map(Arc::new))
+        self.manifests.get_or_load_checked(folder, || match read_manifest_file(folder) {
+            Ok(m) => (m.map(Arc::new), true),
+            Err(e) => {
+                tracing::warn!(folder = %folder.display(), error = %e, "could not read manifest");
+                (None, false)
+            }
+        })
     }
 
     /// Cached `folder.is_dir()`; a manifest write marks the folder existing.
@@ -257,15 +317,17 @@ impl DeviceCaches {
     }
 
     pub fn write_manifest(&self, folder: &Path, manifest: AlbumManifest) -> io::Result<()> {
-        write_manifest_file(folder, &manifest)?;
-        self.manifests.put(folder, Some(Arc::new(manifest)));
-        self.folders.put(folder, true);
-        Ok(())
+        self.with_folder_lock(folder, || {
+            write_manifest_file(folder, &manifest)?;
+            self.manifests.put(folder, Some(Arc::new(manifest)));
+            self.folders.put(folder, true);
+            Ok(())
+        })
     }
 
     /// Reads the manifest from disk once, replaces existing entries by id,
-    /// appends every entry and writes once. No-op for empty `entries`.
-    /// Concurrent callers on one folder must be serialised ([`ManifestWriter`]).
+    /// appends every entry and writes once under the per-folder lock. No-op
+    /// for empty `entries`.
     pub fn add_songs_to_manifest(
         &self,
         folder: &Path,
@@ -275,8 +337,33 @@ impl DeviceCaches {
         if entries.is_empty() {
             return Ok(());
         }
-        let existing = read_manifest_file(folder);
-        self.write_manifest(folder, AlbumManifest::merged(existing.as_ref(), entries, expected_song_count))
+        self.with_folder_lock(folder, || {
+            let existing = read_manifest_file(folder)?;
+            let merged = AlbumManifest::merged(existing.as_ref(), entries, expected_song_count);
+            write_manifest_file(folder, &merged)?;
+            self.manifests.put(folder, Some(Arc::new(merged)));
+            self.folders.put(folder, true);
+            Ok(())
+        })
+    }
+
+    /// Rewrites `folder`'s manifest by transforming the latest on-disk manifest
+    /// atomically under the per-folder lock, so concurrent writers never lose
+    /// entries.
+    pub fn update_manifest(
+        &self,
+        folder: &Path,
+        f: impl FnOnce(Option<AlbumManifest>) -> Option<AlbumManifest>,
+    ) -> io::Result<()> {
+        self.with_folder_lock(folder, || {
+            let existing = read_manifest_file(folder)?;
+            if let Some(next) = f(existing) {
+                write_manifest_file(folder, &next)?;
+                self.manifests.put(folder, Some(Arc::new(next)));
+                self.folders.put(folder, true);
+            }
+            Ok(())
+        })
     }
 }
 
@@ -294,6 +381,13 @@ pub fn clear_device_caches() {
 
 pub fn write_manifest(folder: impl AsRef<Path>, manifest: AlbumManifest) -> io::Result<()> {
     DeviceCaches::global().write_manifest(folder.as_ref(), manifest)
+}
+
+pub fn update_manifest(
+    folder: impl AsRef<Path>,
+    f: impl FnOnce(Option<AlbumManifest>) -> Option<AlbumManifest>,
+) -> io::Result<()> {
+    DeviceCaches::global().update_manifest(folder.as_ref(), f)
 }
 
 pub fn add_songs_to_manifest(
@@ -969,5 +1063,43 @@ mod tests {
         assert!(!artist_folder_exists_on_device("AC/DC", &s));
         s.folder_structure = FolderStructure::Custom;
         assert!(!artist_folder_exists_on_device("AC/DC", &s));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_update_manifest_and_writer_preserve_all_entries() {
+        let caches = Arc::new(DeviceCaches::new());
+        let writer = Arc::new(ManifestWriter::with_caches(caches.clone()));
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_path_buf();
+
+        let mut handles = Vec::new();
+        for i in 0..20 {
+            let w = writer.clone();
+            let f = folder.clone();
+            handles.push(tokio::spawn(async move {
+                w.add_songs(f, vec![ms(&format!("w-{i}"), &format!("W{i}"))], None)
+                    .await
+                    .unwrap();
+            }));
+            let c = caches.clone();
+            let f2 = folder.clone();
+            handles.push(tokio::spawn(async move {
+                tokio::task::spawn_blocking(move || {
+                    c.update_manifest(&f2, |cur| {
+                        let mut songs = cur.map(|m| m.songs).unwrap_or_default();
+                        songs.push(ms(&format!("u-{i}"), &format!("U{i}")));
+                        Some(AlbumManifest { songs, expected_song_count: None })
+                    })
+                    .unwrap();
+                })
+                .await
+                .unwrap();
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        let final_m = caches.read_manifest(&folder).unwrap();
+        assert_eq!(final_m.songs.len(), 40);
     }
 }

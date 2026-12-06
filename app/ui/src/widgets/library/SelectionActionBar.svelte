@@ -5,18 +5,25 @@
   import type { Song } from '../../lib/types';
   import { devices } from '../../lib/stores/devices.svelte';
   import { selection } from '../../lib/stores/selection.svelte';
-  import { transferSongs } from './actions';
+  import { transferSongIds, transferSongs } from './actions';
   import { showAddToPlaylistDialog } from './dialogs';
 
   /**
-   * selection_action_bar.dart. Selected songs come from `allSongs` (display order) or,
-   * for windowed lists that don't hold every row, from `resolveSelected`.
+   * selection_action_bar.dart. Selected songs come from `allSongs` (display order),
+   * `resolveSelectedIds` (windowed lists — avoids fetching thousands of rows over IPC),
+   * or `resolveSelected`.
    */
   let {
     scopeKey,
     allSongs,
     resolveSelected,
-  }: { scopeKey: string; allSongs?: Song[]; resolveSelected?: () => Promise<Song[]> } = $props();
+    resolveSelectedIds,
+  }: {
+    scopeKey: string;
+    allSongs?: Song[];
+    resolveSelected?: () => Promise<Song[]>;
+    resolveSelectedIds?: () => string[];
+  } = $props();
 
   const count = $derived(selection.matches(scopeKey) ? selection.count : 0);
 
@@ -26,6 +33,13 @@
   }
 
   async function enqueueTo(path: string): Promise<void> {
+    if (resolveSelectedIds) {
+      const ids = resolveSelectedIds();
+      if (ids.length === 0) return;
+      transferSongIds(path, ids);
+      selection.clear();
+      return;
+    }
     const songs = await selectedSongs();
     if (songs.length === 0) return;
     transferSongs(path, songs);
@@ -42,6 +56,10 @@
   }
 
   async function addToPlaylist(): Promise<void> {
+    if (resolveSelectedIds) {
+      showAddToPlaylistDialog(resolveSelectedIds());
+      return;
+    }
     const songs = await selectedSongs();
     showAddToPlaylistDialog(songs.map((s) => s.id));
   }

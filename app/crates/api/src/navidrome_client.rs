@@ -130,7 +130,8 @@ impl NavidromeClient {
 
     async fn failure(resp: Response) -> (u16, String) {
         let status = resp.status().as_u16();
-        (status, resp.text().await.unwrap_or_default())
+        let body: String = resp.text().await.unwrap_or_default().chars().take(300).collect();
+        (status, body)
     }
 
     /// Runs `build` with fresh auth; on 401 re-logs in and retries once.

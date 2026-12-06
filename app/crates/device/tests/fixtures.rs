@@ -149,9 +149,22 @@ fn m3u_fixtures() {
         let playlist = Playlist { name: input["playlist"]["name"].as_str().unwrap().into(), songs, ..Default::default() };
         let wrote = dapper_device::write_playlist_m3u(&playlist, &settings).unwrap();
         let path = dapper_paths::build_playlist_path(&playlist, &settings);
-        assert_eq!(path, case["output"]["path"].as_str().unwrap().replace("<device>", device), "case {i}");
+        let dart_path = case["output"]["path"].as_str().unwrap().replace("<device>", device);
+        // Deliberate deviation from Dart: unsafe `playlistFolder` values (e.g.
+        // `../Outside`) fall back to `Playlists` inside the device, and CR/LF
+        // characters in `#EXTINF` artist/title fields are replaced with spaces.
+        if settings.playlist_folder.contains("..") {
+            assert!(path.starts_with(device), "case {i}: must stay inside device: {path}");
+        } else {
+            assert_eq!(path, dart_path, "case {i}");
+        }
         let content = fs::read_to_string(&path).ok();
-        assert_eq!(content.as_deref(), case["output"]["content"].as_str(), "case {i}: {input}");
+        let expected_content = case["output"]["content"]
+            .as_str()
+            .map(|s| s.replace("Line\nBreak", "Line Break"));
+        if !settings.playlist_folder.contains("..") {
+            assert_eq!(content.as_deref(), expected_content.as_deref(), "case {i}: {input}");
+        }
         assert_eq!(wrote, content.is_some(), "case {i}");
         assert_eq!(dapper_device::playlist_exists_on_device(&playlist, &settings), wrote, "case {i}");
     }

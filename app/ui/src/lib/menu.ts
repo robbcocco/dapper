@@ -9,15 +9,27 @@ export const separator: MenuItem = { separator: true };
 
 type Native = NativeItem | CheckMenuItem | Submenu | PredefinedMenuItem;
 
-async function build(items: MenuItem[], pick: (id: string) => void): Promise<Native[]> {
+async function build(items: MenuItem[], pick: (id: string) => void, created: Native[]): Promise<Native[]> {
   return Promise.all(
     items.map(async (it): Promise<Native> => {
-      if ('separator' in it) return PredefinedMenuItem.new({ item: 'Separator' });
-      const enabled = it.enabled ?? true;
-      if (it.submenu) return Submenu.new({ text: it.label, enabled, items: await build(it.submenu, pick) });
-      const action = (): void => pick(it.id);
-      if (it.checked !== undefined) return CheckMenuItem.new({ id: it.id, text: it.label, enabled, checked: it.checked, action });
-      return NativeItem.new({ id: it.id, text: it.label, enabled, action });
+      let node: Native;
+      if ('separator' in it) {
+        node = await PredefinedMenuItem.new({ item: 'Separator' });
+      } else {
+        const enabled = it.enabled ?? true;
+        if (it.submenu) {
+          node = await Submenu.new({ text: it.label, enabled, items: await build(it.submenu, pick, created) });
+        } else {
+          const action = (): void => pick(it.id);
+          if (it.checked !== undefined) {
+            node = await CheckMenuItem.new({ id: it.id, text: it.label, enabled, checked: it.checked, action });
+          } else {
+            node = await NativeItem.new({ id: it.id, text: it.label, enabled, action });
+          }
+        }
+      }
+      created.push(node);
+      return node;
     }),
   );
 }
@@ -36,7 +48,8 @@ declare global {
 export async function showContextMenu(items: MenuItem[], at?: { x: number; y: number }): Promise<string | null> {
   if (import.meta.env.DEV && window.__e2eMenu) return window.__e2eMenu(items);
   let chosen: string | null = null;
-  const menu = await Menu.new({ items: await build(items, (id) => (chosen = id)) });
+  const created: Native[] = [];
+  const menu = await Menu.new({ items: await build(items, (id) => (chosen = id), created) });
   try {
     // popup() resolves once the menu closes; item actions arrive via IPC just before/after,
     // so yield a tick to let the action callback land.
@@ -44,6 +57,6 @@ export async function showContextMenu(items: MenuItem[], at?: { x: number; y: nu
     await new Promise((r) => setTimeout(r, 30));
     return chosen;
   } finally {
-    void menu.close();
+    await Promise.allSettled([menu.close(), ...created.map((item) => item.close())]);
   }
 }

@@ -15,16 +15,23 @@ use tauri::{AppHandle, Manager, UriSchemeResponder};
 use crate::state::{AppState, blocking};
 
 const CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+/// Bounds concurrent outbound cover-art HTTP fetches when scrolling large grids.
+const FETCH_CONCURRENCY: usize = 8;
 
 pub struct CoverCache {
     dir: PathBuf,
     /// One lock per cache file so concurrent misses fetch once.
     inflight: parking_lot::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    fetch_sem: tokio::sync::Semaphore,
 }
 
 impl CoverCache {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, inflight: Default::default() }
+        Self {
+            dir,
+            inflight: Default::default(),
+            fetch_sem: tokio::sync::Semaphore::new(FETCH_CONCURRENCY),
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -60,54 +67,85 @@ impl CoverCache {
     }
 
     async fn get(&self, state: &AppState, server_id: &str, cover_art_id: &str, size: u32) -> Result<Option<Vec<u8>>> {
+        let Some(session) = state.session.get().filter(|s| s.server.id == server_id) else {
+            return read_if_exists(&self.path(server_id, cover_art_id, size)).await;
+        };
+        let mut params = vec![("id", cover_art_id.to_string())];
+        if size > 0 {
+            params.push(("size", size.to_string()));
+        }
+        let api = session.api.clone();
+        self.get_with(server_id, cover_art_id, size, move || {
+            let url = api.client().build_uri(endpoints::GET_COVER_ART, &params);
+            let http = api.client().http().clone();
+            async move {
+                let resp = http
+                    .get(url)
+                    .send()
+                    .await
+                    .map_err(|e| AppError::Network(e.without_url().to_string()))?;
+                if resp.status().as_u16() == StatusCode::NOT_FOUND.as_u16() {
+                    return Ok(None);
+                }
+                let resp = resp
+                    .error_for_status()
+                    .map_err(|e| AppError::Network(e.without_url().to_string()))?;
+                let is_image = resp
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|t| t.starts_with("image/"));
+                let bytes = resp
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::Network(e.without_url().to_string()))?
+                    .to_vec();
+                // Subsonic reports failures as a JSON envelope with HTTP 200.
+                if !is_image || bytes.is_empty() {
+                    return Ok(None);
+                }
+                Ok(Some(bytes))
+            }
+        })
+        .await
+    }
+
+    async fn get_with<F, Fut>(
+        &self,
+        server_id: &str,
+        cover_art_id: &str,
+        size: u32,
+        fetch: F,
+    ) -> Result<Option<Vec<u8>>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Option<Vec<u8>>>>,
+    {
         let path = self.path(server_id, cover_art_id, size);
         if let Some(bytes) = read_if_exists(&path).await? {
             return Ok(Some(bytes));
         }
-        let Some(session) = state.session.get().filter(|s| s.server.id == server_id) else {
-            return Ok(None);
-        };
         let lock = self.inflight.lock().entry(path.clone()).or_default().clone();
         let guard = lock.lock().await;
         let result = async {
             if let Some(bytes) = read_if_exists(&path).await? {
                 return Ok(Some(bytes));
             }
-            let mut params = vec![("id", cover_art_id.to_string())];
-            if size > 0 {
-                params.push(("size", size.to_string()));
-            }
-            let url = session.api.client().build_uri(endpoints::GET_COVER_ART, &params);
-            let resp = session
-                .api
-                .client()
-                .http()
-                .get(url)
-                .send()
+            let _permit = self
+                .fetch_sem
+                .acquire()
                 .await
-                .map_err(|e| AppError::Network(e.without_url().to_string()))?;
-            if resp.status().as_u16() == StatusCode::NOT_FOUND.as_u16() {
+                .map_err(|_| AppError::Other("cover fetch semaphore closed".into()))?;
+            let Some(bytes) = fetch().await? else {
                 return Ok(None);
-            }
-            let resp = resp
-                .error_for_status()
-                .map_err(|e| AppError::Network(e.without_url().to_string()))?;
-            let is_image = resp
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|t| t.starts_with("image/"));
-            let bytes = resp
-                .bytes()
-                .await
-                .map_err(|e| AppError::Network(e.without_url().to_string()))?
-                .to_vec();
-            // Subsonic reports failures as a JSON envelope with HTTP 200.
-            if !is_image || bytes.is_empty() {
-                return Ok(None);
-            }
+            };
             let dest = path.clone();
-            blocking(move || write_atomic(&dest, &bytes).map(|()| Some(bytes))).await
+            let copy = bytes.clone();
+            // Disk cache failure must not discard an image already in memory.
+            if let Err(e) = blocking(move || write_atomic(&dest, &copy)).await {
+                tracing::warn!(path = %path.display(), error = %e, "cover cache write failed");
+            }
+            Ok(Some(bytes))
         }
         .await;
         drop(guard);
@@ -291,5 +329,32 @@ mod tests {
             .body(Vec::new())
             .unwrap();
         assert_eq!(parse(&req), None);
+    }
+
+    #[tokio::test]
+    async fn inflight_deduplicates_concurrent_misses() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Arc::new(CoverCache::new(dir.path().to_path_buf()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let c = cache.clone();
+            let n = calls.clone();
+            handles.push(tokio::spawn(async move {
+                c.get_with("srv", "art1", 300, move || async move {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                    Ok(Some(vec![0xFF, 0xD8, 0xFF, 0x00]))
+                })
+                .await
+                .unwrap()
+            }));
+        }
+        for h in handles {
+            assert_eq!(h.await.unwrap(), Some(vec![0xFF, 0xD8, 0xFF, 0x00]));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "concurrent misses must share one fetch");
+        assert!(cache.inflight.lock().is_empty());
     }
 }

@@ -69,11 +69,8 @@ fn pick_next(
     inner: &Arc<Inner>,
     device: &str,
 ) -> Option<(TransferTask, Arc<SubsonicApi>, CancellationToken)> {
-    if inner.shutting_down.load(Ordering::Acquire) {
-        return None;
-    }
     inner.mutate(|st| {
-        if st.paused.contains(device) {
+        if inner.shutting_down.load(Ordering::Acquire) || st.paused.contains(device) {
             return None;
         }
         let api = st.api.clone()?;
@@ -109,7 +106,7 @@ pub(crate) async fn run_engine(
             if has_work
                 && !paused
                 && tx.capacity() > 0
-                && downloads.len() < inner.transfer_concurrency().await
+                && downloads.len() < inner.transfer_concurrency()
                 && let Some((task, api, token)) = pick_next(&inner, &device)
             {
                 let i = inner.clone();
@@ -209,6 +206,12 @@ async fn download_song(
     let id = task.id.clone();
     let settings = inner.device_settings(&task.device_path).await;
     let target = dapper_paths::build_song_path(&task.song, &settings);
+    let music_root = PathBuf::from(settings.resolved_music_root());
+    if !fsops::is_within(&music_root, Path::new(&target)) {
+        inner.remove_tokens([&id]);
+        inner.fail(&id, format!("Refusing to write outside music root: {target}"));
+        return None;
+    }
     let folder = parent_str(&target);
 
     if !settings.overwrite_existing && tokio::fs::try_exists(&target).await.unwrap_or(false) {
@@ -331,14 +334,9 @@ async fn write_song(
     let progress_inner = inner.clone();
     let ids = [id.clone()];
     let res = tokio::task::spawn_blocking(move || {
-        let r = fsops::copy_to_device(&src, &dst, |done, total| {
+        fsops::copy_to_device(&src, &dst, |done, total| {
             progress_inner.set_progress(&ids, (done, total))
-        });
-        if r.is_err() {
-            // Leave no half-written file on the device.
-            fsops::remove_quietly(&dst);
-        }
-        r
+        })
     })
     .await
     .unwrap_or_else(|e| Err(std::io::Error::other(e)));
@@ -572,9 +570,18 @@ async fn write_zip(inner: &Arc<Inner>, group_id: &str, zip_path: &Path, members:
     let token = CancellationToken::new();
     {
         let mut st = inner.state.lock();
-        for id in &ids {
-            st.tokens.insert(id.clone(), token.clone());
+        if inner.shutting_down.load(Ordering::Acquire) {
+            token.cancel();
+        } else {
+            for id in &ids {
+                st.tokens.insert(id.clone(), token.clone());
+            }
         }
+    }
+    if token.is_cancelled() {
+        inner.clear_progress(&ids);
+        fsops::remove_quietly(zip_path);
+        return;
     }
 
     let (etx, erx) = mpsc::channel::<Extracted>(STAGED_AHEAD);
@@ -628,11 +635,7 @@ async fn write_zip(inner: &Arc<Inner>, group_id: &str, zip_path: &Path, members:
                 inner.test_hooks.write_delay().await;
                 let (src, dst) = (staging.clone(), PathBuf::from(&target));
                 let res = tokio::task::spawn_blocking(move || {
-                    let r = fsops::copy_to_device(&src, &dst, |_, _| {});
-                    if r.is_err() {
-                        fsops::remove_quietly(&dst);
-                    }
-                    r
+                    fsops::copy_to_device(&src, &dst, |_, _| {})
                 })
                 .await
                 .unwrap_or_else(|e| Err(std::io::Error::other(e)));
@@ -640,7 +643,12 @@ async fn write_zip(inner: &Arc<Inner>, group_id: &str, zip_path: &Path, members:
                 match res {
                     Ok(()) => record(song, &target, expected),
                     Err(e) => {
-                        failures.insert(song, format!("write failed for {entry}: {e}"));
+                        let msg = if fsops::is_permission_error(&e) {
+                            "permission_denied".to_string()
+                        } else {
+                            format!("write failed for {entry}: {e}")
+                        };
+                        failures.insert(song, msg);
                     }
                 }
             }

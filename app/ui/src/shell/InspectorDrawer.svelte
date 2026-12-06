@@ -11,11 +11,12 @@
   import Icon from '../widgets/Icon.svelte';
   import Spinner from '../widgets/Spinner.svelte';
   import Tabs from '../widgets/Tabs.svelte';
+  import VirtualList from '../widgets/VirtualList.svelte';
   import { lyricsGet } from '../lib/api';
   import { inspector, type InspectorTab } from '../lib/stores/inspector.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { session } from '../lib/stores/session.svelte';
-  import { fmtDuration, playSongs } from '../widgets/library/actions';
+  import { fmtDuration } from '../widgets/library/actions';
 
   const TABS: readonly { value: InspectorTab; label: string }[] = [
     { value: 'lyrics', label: 'Lyrics' },
@@ -87,9 +88,10 @@
     });
   });
 
-  const queue = $derived(player.state.queue);
+  const queue = $derived(player.queue);
   const currentIdx = $derived(player.state.currentIndex);
-  const upNext = $derived(currentIdx >= 0 ? queue.slice(currentIdx + 1) : queue);
+  const upNextOffset = $derived(currentIdx >= 0 ? currentIdx + 1 : 0);
+  const upNextCount = $derived(Math.max(0, queue.length - upNextOffset));
 </script>
 
 {#if inspector.tab !== null}
@@ -169,23 +171,28 @@
         {/if}
 
         <div class="q-sec">
-          Up Next {#if upNext.length > 0}<span class="q-count">· {upNext.length}</span>{/if}
+          Up Next {#if upNextCount > 0}<span class="q-count">· {upNextCount}</span>{/if}
         </div>
-        {#if upNext.length === 0}
+        {#if upNextCount === 0}
           <div class="empty-q">Queue is empty</div>
         {:else}
-          <div class="q-list">
-            {#each upNext as item, offset (`${item.id}:${offset}`)}
-              {@const idx = currentIdx >= 0 ? currentIdx + 1 + offset : offset}
-              <button type="button" class="q-row" onclick={() => playSongs(queue, idx)}>
-                <CoverArt coverArtId={item.coverArtId} size={72} radius={5} display="34px" />
-                <div class="q-meta">
-                  <div class="q-title">{item.title}</div>
-                  {#if item.artist}<div class="q-sub">{item.artist}</div>{/if}
-                </div>
-                {#if item.duration != null}<span class="q-dur">{fmtDuration(item.duration)}</span>{/if}
-              </button>
-            {/each}
+          <div class="q-list-wrap">
+            <VirtualList count={upNextCount} rowHeight={48}>
+              {#snippet row(offset)}
+                {@const idx = upNextOffset + offset}
+                {@const item = queue[idx]}
+                {#if item}
+                  <button type="button" class="q-row" onclick={() => player.jump(idx)}>
+                    <CoverArt coverArtId={item.coverArtId} size={72} radius={5} display="34px" />
+                    <div class="q-meta">
+                      <div class="q-title">{item.title}</div>
+                      {#if item.artist}<div class="q-sub">{item.artist}</div>{/if}
+                    </div>
+                    {#if item.duration != null}<span class="q-dur">{fmtDuration(item.duration)}</span>{/if}
+                  </button>
+                {/if}
+              {/snippet}
+            </VirtualList>
           </div>
         {/if}
       </div>
@@ -361,10 +368,12 @@
   .queue-pane {
     flex: 1;
     min-height: 0;
-    overflow-y: auto;
-    padding: 12px 10px var(--scroll-bottom-inset);
+    display: flex;
+    flex-direction: column;
+    padding: 12px 10px 0;
   }
   .q-sec {
+    flex: none;
     padding: 8px 8px 6px;
     font-size: 10.5px;
     font-weight: 600;
@@ -375,10 +384,9 @@
   .q-count {
     font-weight: 500;
   }
-  .q-list {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
+  .q-list-wrap {
+    flex: 1;
+    min-height: 0;
   }
   .q-row {
     width: 100%;

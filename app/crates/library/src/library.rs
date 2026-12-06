@@ -155,10 +155,8 @@ impl Library {
         if self.is_ready() {
             return self
                 .blocking(move |db| {
-                    Ok(Page {
-                        items: db.albums_window(offset, limit, sort, dir)?,
-                        total: Some(db.albums_count()?),
-                    })
+                    let (items, total) = db.albums_page(offset, limit, sort, dir)?;
+                    Ok(Page { items, total: Some(total) })
                 })
                 .await;
         }
@@ -182,10 +180,8 @@ impl Library {
         if self.is_ready() {
             return self
                 .blocking(move |db| {
-                    Ok(Page {
-                        items: db.songs_window(offset, limit, sort, dir)?,
-                        total: Some(db.songs_count()?),
-                    })
+                    let (items, total) = db.songs_page(offset, limit, sort, dir)?;
+                    Ok(Page { items, total: Some(total) })
                 })
                 .await;
         }

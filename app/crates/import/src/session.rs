@@ -195,24 +195,32 @@ impl ImportSession {
     pub async fn commit(&self, name: Option<&str>) {
         let (epoch, name, song_ids, total) = {
             let e = self.epoch.lock();
-            let ImportState::Review { playlist_name, matches, .. } = &*self.tx.borrow() else {
-                return;
+            let (name, ids, total) = {
+                let state = self.tx.borrow();
+                let ImportState::Review { playlist_name, matches, .. } = &*state else {
+                    return;
+                };
+                let ids: Vec<String> = matches.iter().filter_map(|m| m.selected_id.clone()).collect();
+                let name = name.map_or_else(|| playlist_name.clone(), str::to_owned);
+                (name, ids, matches.len())
             };
-            let ids: Vec<String> = matches.iter().filter_map(|m| m.selected_id.clone()).collect();
-            let name = name.map_or_else(|| playlist_name.clone(), str::to_owned);
-            (*e, name, ids, matches.len())
+            if !self.search.is_available() {
+                self.tx.send_replace(ImportState::error(
+                    "Lost connection to the Navidrome server. Reconnect and try again.",
+                ));
+                return;
+            }
+            if ids.is_empty() {
+                self.tx.send_replace(ImportState::error(
+                    "No songs are selected — nothing to send to Navidrome.",
+                ));
+                return;
+            }
+            // Atomically leave Review under the epoch lock so a double-click
+            // cannot start a duplicate create_playlist call.
+            self.tx.send_replace(ImportState::Creating);
+            (*e, name, ids, total)
         };
-        if !self.search.is_available() {
-            self.publish(epoch, ImportState::error("Lost connection to the Navidrome server. Reconnect and try again."));
-            return;
-        }
-        if song_ids.is_empty() {
-            self.publish(epoch, ImportState::error("No songs are selected — nothing to send to Navidrome."));
-            return;
-        }
-        if !self.publish(epoch, ImportState::Creating) {
-            return;
-        }
         let next = match self.sink.create_playlist(&name, &song_ids).await {
             Ok(()) => ImportState::Done {
                 playlist_name: name,

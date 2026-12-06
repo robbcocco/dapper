@@ -183,6 +183,19 @@ fn upsert_songs_tx(tx: &Transaction, songs: &[Song], gen_: i64) -> rusqlite::Res
     Ok(())
 }
 
+/// Optional per-field metadata patch applied by [`LibraryDb::update_song_fields`].
+#[derive(Debug, Default)]
+pub struct SongFieldUpdates {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub genre: Option<String>,
+    pub year: Option<Option<i32>>,
+    pub track: Option<Option<i32>>,
+    pub disc_number: Option<Option<i32>>,
+}
+
 impl LibraryDb {
     /// Opens (creating if needed) the cache at `path` and applies migrations.
     pub fn open(path: &Path) -> Result<Self> {
@@ -553,6 +566,49 @@ impl LibraryDb {
         })
     }
 
+    /// Updates editable metadata fields on a cached song (used after "Get Info
+    /// → Save" so the change reflects immediately without waiting for a scan).
+    pub fn update_song_fields(&self, id: &str, u: &SongFieldUpdates) -> Result<()> {
+        self.write(|tx| {
+            let Some(mut s) = tx
+                .query_row(
+                    &format!("SELECT {SONG_COLS} FROM songs WHERE id = ?1"),
+                    [id],
+                    song_row,
+                )
+                .optional()?
+            else {
+                return Ok(());
+            };
+            if let Some(t) = &u.title {
+                s.title = t.clone();
+            }
+            if let Some(a) = &u.artist {
+                s.artist = (!a.is_empty()).then(|| a.clone());
+            }
+            if let Some(a) = &u.album {
+                s.album = (!a.is_empty()).then(|| a.clone());
+            }
+            if let Some(a) = &u.album_artist {
+                s.album_artist = (!a.is_empty()).then(|| a.clone());
+            }
+            if let Some(g) = &u.genre {
+                s.genre = (!g.is_empty()).then(|| g.clone());
+            }
+            if let Some(y) = u.year {
+                s.year = y;
+            }
+            if let Some(t) = u.track {
+                s.track = t;
+            }
+            if let Some(d) = u.disc_number {
+                s.disc_number = d;
+            }
+            let gen_ = current_generation(tx)?;
+            upsert_songs_tx(tx, &[s], gen_)
+        })
+    }
+
     // ── Reads ────────────────────────────────────────────────────────────────
 
     /// Artists in the server's `getArtists` order.
@@ -617,6 +673,31 @@ impl LibraryDb {
         })
     }
 
+    /// Reads both the page items and the total count inside a single WAL
+    /// snapshot so `items` and `total` are always consistent.
+    pub fn albums_page(
+        &self,
+        offset: i64,
+        limit: i64,
+        sort: AlbumSort,
+        dir: SortDir,
+    ) -> Result<(Vec<Album>, i64)> {
+        let mut c = self.reader.lock();
+        let tx = c.transaction().map_err(storage)?;
+        let items = collect(
+            &tx,
+            &format!(
+                "SELECT {ALBUM_COLS} FROM albums ORDER BY {} LIMIT ?1 OFFSET ?2",
+                sort.order_by(dir)
+            ),
+            [limit, offset],
+            album_row,
+        )
+        .map_err(storage)?;
+        let total = count(&tx, "albums").map_err(storage)?;
+        Ok((items, total))
+    }
+
     pub fn albums_count(&self) -> Result<i64> {
         self.read(|c| count(c, "albums"))
     }
@@ -672,6 +753,31 @@ impl LibraryDb {
                 song_row,
             )
         })
+    }
+
+    /// Reads both the page items and the total count inside a single WAL
+    /// snapshot so `items` and `total` are always consistent.
+    pub fn songs_page(
+        &self,
+        offset: i64,
+        limit: i64,
+        sort: SongSort,
+        dir: SortDir,
+    ) -> Result<(Vec<Song>, i64)> {
+        let mut c = self.reader.lock();
+        let tx = c.transaction().map_err(storage)?;
+        let items = collect(
+            &tx,
+            &format!(
+                "SELECT {SONG_COLS} FROM songs ORDER BY {} LIMIT ?1 OFFSET ?2",
+                sort.order_by(dir)
+            ),
+            [limit, offset],
+            song_row,
+        )
+        .map_err(storage)?;
+        let total = count(&tx, "songs").map_err(storage)?;
+        Ok((items, total))
     }
 
     pub fn songs_count(&self) -> Result<i64> {

@@ -87,6 +87,17 @@ impl PlayQueue {
         self.set_queue(Vec::new(), 0);
     }
 
+    /// Jumps to `index` within the current queue (preserving shuffle).
+    /// Returns `false` if `index` is out of bounds.
+    pub fn jump(&mut self, index: usize) -> bool {
+        if index < self.queue.len() {
+            self.index = index;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Moves to the next song, wrapping under repeat-all. Returns whether the
     /// index moved (i.e. the new current song should be played).
     pub fn advance(&mut self) -> bool {

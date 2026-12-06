@@ -95,7 +95,7 @@ fn album_folder() {
             .map(s),
             "buildPlaylistPath" => {
                 let playlist = Playlist { name: i["playlistName"].as_str().unwrap().into(), ..de(&serde_json::json!({"id": "p", "name": ""})) };
-                Some(Value::String(build_playlist_path_styled(&playlist, &settings, style(i))))
+                Some(Value::String(build_playlist_path_styled(&playlist, &settings, style(i), true)))
             }
             f => panic!("fn {f}"),
         }

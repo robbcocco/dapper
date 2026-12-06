@@ -66,14 +66,41 @@
   // Full albums (with songs), fetched as their sections scroll into view (albumProvider).
   let full = $state.raw<ReadonlyMap<string, Album>>(new Map());
   const requested = new Set<string>();
+  let fullGen = 0;
+
+  // Reset expanded albums only when switching artist or server.
   $effect(() => {
     void session.serverId;
-    void libraryStatus.libraryRev;
     void artist.id;
     untrack(() => {
+      fullGen++;
       requested.clear();
       full = new Map();
       if (lastRange) ensureFull(lastRange[0], lastRange[1]);
+    });
+  });
+
+  // On library-changed for the same artist, refresh already-expanded albums in place
+  // without collapsing them so the scroll position never jumps.
+  let seenRev = libraryStatus.libraryRev;
+  $effect(() => {
+    const rev = libraryStatus.libraryRev;
+    if (rev === seenRev) return;
+    seenRev = rev;
+    untrack(() => {
+      const gen = fullGen;
+      const loadedIds = [...full.keys()];
+      for (const id of loadedIds) {
+        api
+          .albumGet(id)
+          .then((a) => {
+            if (gen !== fullGen) return;
+            const next = new Map(full);
+            next.set(id, a);
+            full = next;
+          })
+          .catch((e: unknown) => console.warn('artist detail: album refresh failed', e));
+      }
     });
   });
 

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -121,12 +121,14 @@ impl State {
 }
 
 pub(crate) struct Inner {
+    pub runtime: tokio::runtime::Handle,
     pub support: PathBuf,
     pub store: Arc<Store>,
     pub http: reqwest::Client,
     pub state: Mutex<State>,
     pub post_sem: Semaphore,
     pub manifest_writer: ManifestWriter,
+    transfer_concurrency: AtomicUsize,
     tasks_tx: watch::Sender<Arc<Vec<TransferTask>>>,
     tasks_changed: Arc<Notify>,
     progress: Mutex<HashMap<String, (i64, i64)>>,
@@ -140,8 +142,9 @@ pub(crate) struct Inner {
     /// Engine actors, awaited by shutdown.
     engine_tasks: TaskTracker,
     paused_tx: watch::Sender<Arc<Vec<String>>>,
-    /// Set by [`TransferService::shutdown`]: nothing new starts and
-    /// cancellations leave task statuses alone (restored as queued later).
+    /// Set by [`TransferService::shutdown`] / [`TransferService::reset`]:
+    /// nothing new starts and cancellations leave task statuses alone
+    /// (restored as queued later).
     pub shutting_down: AtomicBool,
     #[cfg(test)]
     pub test_hooks: crate::tests::Hooks,
@@ -179,26 +182,29 @@ impl Inner {
 
     fn spawn_playlist_write(self: &Arc<Self>, p: PendingPlaylist) {
         let inner = self.clone();
-        self.effects.spawn(async move {
-            let settings = inner.device_settings(&p.device).await;
-            let name = p.playlist.name.clone();
-            let res = tokio::task::spawn_blocking(move || {
-                let written = dapper_device::write_playlist_m3u(&p.playlist, &settings)?;
-                // write_playlist_m3u cleans the .m3u only; the playlist folder
-                // it may have created gets a sidecar on FAT32/exFAT too.
-                let playlist_path = dapper_paths::build_playlist_path(&p.playlist, &settings);
-                if written && let Some(dir) = Path::new(&playlist_path).parent() {
-                    dapper_platform::remove_macos_sidecar(dir);
+        self.effects.spawn_on(
+            async move {
+                let settings = inner.device_settings(&p.device).await;
+                let name = p.playlist.name.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    let written = dapper_device::write_playlist_m3u(&p.playlist, &settings)?;
+                    // write_playlist_m3u cleans the .m3u only; the playlist folder
+                    // it may have created gets a sidecar on FAT32/exFAT too.
+                    let playlist_path = dapper_paths::build_playlist_path(&p.playlist, &settings);
+                    if written && let Some(dir) = Path::new(&playlist_path).parent() {
+                        dapper_platform::remove_macos_sidecar(dir);
+                    }
+                    Ok::<_, std::io::Error>(written)
+                })
+                .await;
+                match res {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => tracing::warn!("M3U write failed for playlist \"{name}\": {e}"),
+                    Err(e) => tracing::warn!("M3U write task failed for playlist \"{name}\": {e}"),
                 }
-                Ok::<_, std::io::Error>(written)
-            })
-            .await;
-            match res {
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) => tracing::warn!("M3U write failed for playlist \"{name}\": {e}"),
-                Err(e) => tracing::warn!("M3U write task failed for playlist \"{name}\": {e}"),
-            }
-        });
+            },
+            &self.runtime,
+        );
     }
 
     /// Starts the engine for `device` or wakes the running one.
@@ -213,12 +219,10 @@ impl Inner {
         };
         let (wake, resume) = (handle.wake.clone(), handle.resume.clone());
         st.engines.insert(device.to_string(), handle);
-        self.engine_tasks.spawn(engine::run_engine(
-            self.clone(),
-            device.to_string(),
-            wake,
-            resume,
-        ));
+        self.engine_tasks.spawn_on(
+            engine::run_engine(self.clone(), device.to_string(), wake, resume),
+            &self.runtime,
+        );
     }
 
     pub async fn device_settings(&self, device: &str) -> DeviceSettings {
@@ -236,14 +240,9 @@ impl Inner {
         .unwrap_or_else(|_| DeviceSettings::new(device))
     }
 
-    /// `AppSettings.transferConcurrency`, re-read on every acquire so a
-    /// settings change applies to the next download.
-    pub async fn transfer_concurrency(&self) -> usize {
-        let store = self.store.clone();
-        let n = tokio::task::spawn_blocking(move || store.load_app_settings().transfer_concurrency)
-            .await
-            .unwrap_or(4);
-        n.clamp(1, 4) as usize
+    /// Cached `AppSettings.transferConcurrency`, updated when settings change.
+    pub fn transfer_concurrency(&self) -> usize {
+        self.transfer_concurrency.load(Ordering::Relaxed).clamp(1, 4)
     }
 
     // ── status helpers ───────────────────────────────────────────────────────
@@ -353,26 +352,20 @@ impl Inner {
             return;
         }
         let inner = self.clone();
-        self.effects.spawn(async move {
-            let path = PathBuf::from(&folder);
-            match inner
-                .manifest_writer
-                .add_songs(path.clone(), entries, expected)
-                .await
-            {
-                // The manifest is written via tmp + rename, so its sidecar
-                // is stripped here rather than by the device crate.
-                Ok(()) => {
-                    let manifest = path.join(dapper_device::MANIFEST_FILENAME);
-                    let _ = tokio::task::spawn_blocking(move || {
-                        dapper_platform::remove_macos_sidecar(&manifest)
-                    })
-                    .await;
+        self.effects.spawn_on(
+            async move {
+                let path = PathBuf::from(&folder);
+                if let Err(e) = inner
+                    .manifest_writer
+                    .add_songs(path, entries, expected)
+                    .await
+                {
+                    tracing::warn!("manifest update failed for {folder}: {e}");
                 }
-                Err(e) => tracing::warn!("manifest update failed for {folder}: {e}"),
-            }
-            inner.bump_manifest_revision();
-        });
+                inner.bump_manifest_revision();
+            },
+            &self.runtime,
+        );
     }
 
     // Trailing debounce: the first bump schedules one notification 300 ms
@@ -383,7 +376,7 @@ impl Inner {
             return;
         }
         let weak = Arc::downgrade(self);
-        tokio::spawn(async move {
+        self.runtime.spawn(async move {
             tokio::time::sleep(MANIFEST_DEBOUNCE).await;
             if let Some(inner) = weak.upgrade() {
                 inner.manifest_bump_pending.store(false, Ordering::Release);
@@ -394,15 +387,19 @@ impl Inner {
 
     // ── persistence ─────────────────────────────────────────────────────────
 
-    async fn persist(&self) {
+    async fn persist_snapshot(&self, snapshot: Arc<Vec<TransferTask>>) {
         let _guard = self.persist_lock.lock().await;
-        let snapshot = self.state.lock().idx.snapshot();
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || store.save_queue(&snapshot)).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => tracing::warn!("saving transfer queue failed: {e}"),
             Err(e) => tracing::warn!("saving transfer queue panicked: {e}"),
         }
+    }
+
+    async fn persist(&self) {
+        let snapshot = Arc::new(self.state.lock().idx.snapshot());
+        self.persist_snapshot(snapshot).await;
     }
 }
 
@@ -411,9 +408,9 @@ async fn publish_tasks(weak: Weak<Inner>, changed: Arc<Notify>) {
         changed.notified().await;
         let Some(inner) = weak.upgrade() else { return };
         let snapshot = Arc::new(inner.state.lock().idx.snapshot());
-        inner.tasks_tx.send_replace(snapshot);
+        inner.tasks_tx.send_replace(snapshot.clone());
         // Only id/status changes notify, which is exactly when Dart persisted.
-        inner.persist().await;
+        inner.persist_snapshot(snapshot).await;
         drop(inner);
         tokio::time::sleep(TASKS_COALESCE).await;
     }
@@ -441,8 +438,14 @@ impl TransferService {
     /// queue with in-progress tasks reset to queued. Engines stay idle until
     /// [`TransferService::set_api`] provides a server.
     pub fn new(deps: TransferDeps) -> Self {
+        let runtime = tokio::runtime::Handle::current();
         fsops::clean_leftovers(&deps.support_dir);
-        let restored: Vec<TransferTask> = deps
+        let concurrency = deps
+            .store
+            .load_app_settings()
+            .transfer_concurrency
+            .clamp(1, 4) as usize;
+        let mut restored: Vec<TransferTask> = deps
             .store
             .load_queue()
             .into_iter()
@@ -455,9 +458,29 @@ impl TransferService {
                 t
             })
             .collect();
+        // A completed zip leader is not persisted, so queued followers of a
+        // leaderless group would sit idle forever unless converted to per-song.
+        let live_zip_groups: HashSet<String> = restored
+            .iter()
+            .filter(|t| t.status == TransferStatus::Queued && t.is_zip_leader())
+            .filter_map(|t| t.zip_group_id.clone())
+            .collect();
+        for t in &mut restored {
+            if t.status == TransferStatus::Queued
+                && t.is_zip_member()
+                && !t.is_zip_leader()
+                && t.zip_group_id
+                    .as_deref()
+                    .is_none_or(|g| !live_zip_groups.contains(g))
+            {
+                t.zip_group_id = None;
+                t.zip_source_id = None;
+            }
+        }
         let tasks_changed = Arc::new(Notify::new());
         let progress_changed = Arc::new(Notify::new());
         let inner = Arc::new(Inner {
+            runtime: runtime.clone(),
             support: deps.support_dir,
             store: deps.store,
             http: deps.http,
@@ -476,6 +499,7 @@ impl TransferService {
             }),
             post_sem: Semaphore::new(POST_PROCESS_CONCURRENCY),
             manifest_writer: ManifestWriter::new(),
+            transfer_concurrency: AtomicUsize::new(concurrency),
             tasks_changed: tasks_changed.clone(),
             progress: Mutex::new(HashMap::new()),
             progress_tx: watch::Sender::new(Arc::new(HashMap::new())),
@@ -490,9 +514,21 @@ impl TransferService {
             #[cfg(test)]
             test_hooks: Default::default(),
         });
-        tokio::spawn(publish_tasks(Arc::downgrade(&inner), tasks_changed));
-        tokio::spawn(publish_progress(Arc::downgrade(&inner), progress_changed));
+        runtime.spawn(publish_tasks(Arc::downgrade(&inner), tasks_changed));
+        runtime.spawn(publish_progress(Arc::downgrade(&inner), progress_changed));
         Self { inner }
+    }
+
+    /// Updates the cached download concurrency limit (`1..=4`) and wakes
+    /// active engines so a higher limit takes effect immediately.
+    pub fn set_transfer_concurrency(&self, n: i64) {
+        self.inner
+            .transfer_concurrency
+            .store(n.clamp(1, 4) as usize, Ordering::Relaxed);
+        let st = self.inner.state.lock();
+        for h in st.engines.values() {
+            h.wake.notify_one();
+        }
     }
 
     #[cfg(test)]
@@ -594,7 +630,7 @@ impl TransferService {
     }
 
     /// Cancels a task. Cancelling any zip-group member cancels the whole
-    /// group: the bulk download is one request.
+    /// group: the bulk download is one request. Terminal tasks are left alone.
     pub fn cancel(&self, id: &str) {
         self.inner.mutate(|st| {
             let Some(task) = st.idx.get(id) else { return };
@@ -603,7 +639,7 @@ impl TransferService {
                     if let Some(tok) = st.tokens.get(&m) {
                         tok.cancel();
                     }
-                    if st.idx.status(&m) != Some(TransferStatus::Completed) {
+                    if st.idx.status(&m).is_some_and(|s| !is_terminal(s)) {
                         st.set_status(&m, TransferStatus::Cancelled);
                     }
                 }
@@ -612,7 +648,9 @@ impl TransferService {
             if let Some(tok) = st.tokens.get(id) {
                 tok.cancel();
             }
-            st.set_status(id, TransferStatus::Cancelled);
+            if st.idx.status(id).is_some_and(|s| !is_terminal(s)) {
+                st.set_status(id, TransferStatus::Cancelled);
+            }
         });
     }
 
@@ -734,15 +772,8 @@ impl TransferService {
     /// Drops completed, cancelled and failed tasks.
     pub fn clear_completed(&self) {
         self.inner.mutate(|st| {
-            for status in [
-                TransferStatus::Completed,
-                TransferStatus::Cancelled,
-                TransferStatus::Failed,
-            ] {
-                for id in st.idx.ids_with_status(status) {
-                    st.idx.remove(&id);
-                    st.tasks_dirty = true;
-                }
+            if st.idx.retain(|t| !is_terminal(t.status)) {
+                st.tasks_dirty = true;
             }
         });
     }
@@ -785,13 +816,44 @@ impl TransferService {
         wait_tracker(&self.inner.effects).await;
     }
 
-    /// App exit / reset: aborts all in-flight work without touching task
-    /// statuses (in-progress tasks restore as queued next launch), waits for
-    /// engines to stop and pending manifest/M3U writes, then saves the queue.
+    /// App exit: aborts all in-flight work without touching task statuses
+    /// (in-progress tasks restore as queued next launch), waits for engines to
+    /// stop and pending manifest/M3U writes, then saves the queue.
     pub async fn shutdown(&self) {
-        self.inner.shutting_down.store(true, Ordering::Release);
+        self.stop_engines().await;
+        self.inner.persist().await;
+    }
+
+    /// "Reset all data": stops all engines and effects, wipes in-memory queue
+    /// and pause/playlist bookkeeping, and leaves the service ready to accept
+    /// new transfers without restarting the app.
+    pub async fn reset(&self) {
+        self.stop_engines().await;
+        {
+            let mut st = self.inner.state.lock();
+            st.idx.clear();
+            st.paused.clear();
+            st.tokens.clear();
+            st.expected_song_counts.clear();
+            st.task_playlist_group.clear();
+            st.pending_playlists.clear();
+            st.finished_playlists.clear();
+            st.tasks_dirty = false;
+            self.inner.shutting_down.store(false, Ordering::Release);
+        }
+        self.inner.progress.lock().clear();
+        self.inner
+            .transfer_concurrency
+            .store(dapper_domain::AppSettings::default().transfer_concurrency.clamp(1, 4) as usize, Ordering::Relaxed);
+        self.inner.tasks_tx.send_replace(Arc::new(Vec::new()));
+        self.inner.progress_tx.send_replace(Arc::new(HashMap::new()));
+        self.publish_paused();
+    }
+
+    async fn stop_engines(&self) {
         {
             let st = self.inner.state.lock();
+            self.inner.shutting_down.store(true, Ordering::Release);
             for tok in st.tokens.values() {
                 tok.cancel();
             }
@@ -802,7 +864,6 @@ impl TransferService {
         }
         wait_tracker(&self.inner.engine_tasks).await;
         wait_tracker(&self.inner.effects).await;
-        self.inner.persist().await;
     }
 
     /// Current queue (fresh, not throttled).
@@ -815,6 +876,18 @@ impl TransferService {
         let st = self.inner.state.lock();
         st.idx.ids_with_status(TransferStatus::Queued).len()
             + st.idx.ids_with_status(TransferStatus::InProgress).len()
+    }
+
+    /// True while any task for `device_path` is in progress (or queued on an
+    /// unpaused device), so scan/prune/tag-clean won't race the writer.
+    pub fn has_active_for_device(&self, device_path: &str) -> bool {
+        let st = self.inner.state.lock();
+        let paused = st.paused.contains(device_path);
+        st.idx.iter().any(|t| {
+            t.device_path == device_path
+                && (t.status == TransferStatus::InProgress
+                    || (!paused && t.status == TransferStatus::Queued))
+        })
     }
 
     /// Where downloads are staged before the single device write.

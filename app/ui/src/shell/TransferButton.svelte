@@ -81,7 +81,9 @@
       confirmLabel: 'Cancel all',
       destructive: true,
     });
-    if (ok) await api.transferCancelAll(null);
+    if (ok) {
+      await api.transferCancelAll(null).catch((e: unknown) => console.warn('cancel all failed', e));
+    }
   }
 
   const pct = (t: TransferTask): [number, number] => transfers.progress[t.id] ?? [0, 0];

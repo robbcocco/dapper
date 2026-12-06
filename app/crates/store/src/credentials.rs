@@ -15,6 +15,11 @@ use crate::fsutil;
 /// `flutter_secure_storage_service` and are only ever read (legacy import).
 pub const KEYCHAIN_SERVICE: &str = "com.dapper.dapper";
 pub const CREDENTIALS_FILE: &str = "credentials.v2.json";
+const TOMBSTONE_PREFIX: &str = "__dapper_deleted__:";
+
+fn tombstone_key(key: &str) -> String {
+    format!("{TOMBSTONE_PREFIX}{key}")
+}
 
 /// Blocking key/value secret store. `write(key, None)` deletes the key.
 pub trait CredentialStore: Send + Sync {
@@ -65,6 +70,9 @@ impl CredentialStore for NativeCredentialStore {
     /// app ever writes, deriving per-id keys from the stored server/instance
     /// lists.
     fn delete_all(&self) -> Result<()> {
+        if self.backend.delete_all()? {
+            return Ok(());
+        }
         let mut keys: Vec<String> = crate::keys::STATIC_KEYS
             .iter()
             .map(|k| (*k).to_owned())
@@ -105,6 +113,19 @@ impl FileCredentialStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         use std::io::Write;
         let path = path.into();
+        // Clean any leftover plaintext atomic-write temp files from a crash.
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            let prefix = format!(".{}.", name.to_string_lossy());
+            if let Ok(rd) = std::fs::read_dir(parent) {
+                for entry in rd.flatten() {
+                    let fname = entry.file_name();
+                    let fname = fname.to_string_lossy();
+                    if fname.starts_with(&prefix) && fname.ends_with(".tmp") {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
         match fsutil::create_new_file(&path, true) {
             Ok(mut f) => {
                 f.write_all(b"{}")?;
@@ -212,12 +233,15 @@ impl CredentialStore for FileCredentialStore {
 }
 
 /// Uses `primary` until it fails with a backend error (`AppError::Storage`,
-/// e.g. macOS -34018 errSecMissingEntitlement), then switches to `fallback`
-/// for the rest of the session. Other errors propagate untouched.
+/// e.g. macOS -34018 errSecMissingEntitlement or Windows 2560-byte limit),
+/// then writes to `fallback` for the rest of the session. Reads always check
+/// `fallback` (including deletion tombstones) first, and still fall back to
+/// `primary` for untouched keys unless `primary` has also failed a read.
 pub struct FallbackCredentialStore {
     primary: Box<dyn CredentialStore>,
     fallback: Box<dyn CredentialStore>,
     primary_dead: AtomicBool,
+    primary_read_dead: AtomicBool,
 }
 
 impl FallbackCredentialStore {
@@ -226,6 +250,7 @@ impl FallbackCredentialStore {
             primary,
             fallback,
             primary_dead: AtomicBool::new(false),
+            primary_read_dead: AtomicBool::new(false),
         }
     }
 
@@ -233,35 +258,73 @@ impl FallbackCredentialStore {
         self.primary_dead.load(Ordering::Acquire)
     }
 
-    fn with_fallback<T>(&self, op: impl Fn(&dyn CredentialStore) -> Result<T>) -> Result<T> {
-        if self.primary_dead() {
-            return op(self.fallback.as_ref());
-        }
-        match op(self.primary.as_ref()) {
-            Err(AppError::Storage(cause)) => {
-                if !self.primary_dead.swap(true, Ordering::AcqRel) {
-                    tracing::warn!(
-                        "credentials: primary (keychain) unavailable — switching to file backend for this session. Cause: {cause}"
-                    );
-                }
-                op(self.fallback.as_ref())
-            }
-            other => other,
+    fn mark_primary_dead(&self, cause: &str) {
+        if !self.primary_dead.swap(true, Ordering::AcqRel) {
+            tracing::warn!(
+                "credentials: primary (keychain) unavailable — switching writes to file backend for this session. Cause: {cause}"
+            );
         }
     }
 }
 
 impl CredentialStore for FallbackCredentialStore {
     fn read(&self, key: &str) -> Result<Option<String>> {
-        self.with_fallback(|s| s.read(key))
+        if self.fallback.read(&tombstone_key(key))?.is_some() {
+            return Ok(None);
+        }
+        if let Some(v) = self.fallback.read(key)? {
+            return Ok(Some(v));
+        }
+        if self.primary_read_dead.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        match self.primary.read(key) {
+            Err(AppError::Storage(cause)) => {
+                self.primary_read_dead.store(true, Ordering::Release);
+                self.mark_primary_dead(&cause);
+                Ok(None)
+            }
+            other => other,
+        }
     }
 
     fn write(&self, key: &str, value: Option<&str>) -> Result<()> {
-        self.with_fallback(|s| s.write(key, value))
+        let Some(v) = value else {
+            return self.delete(key);
+        };
+        if !self.primary_dead() {
+            match self.primary.write(key, Some(v)) {
+                Ok(()) => {
+                    let _ = self.fallback.delete(key);
+                    let _ = self.fallback.delete(&tombstone_key(key));
+                    return Ok(());
+                }
+                Err(AppError::Storage(cause)) => {
+                    self.mark_primary_dead(&cause);
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        self.fallback.delete(&tombstone_key(key))?;
+        self.fallback.write(key, Some(v))
     }
 
     fn delete(&self, key: &str) -> Result<()> {
-        self.with_fallback(|s| s.delete(key))
+        if !self.primary_dead() {
+            match self.primary.delete(key) {
+                Ok(()) => {
+                    let _ = self.fallback.delete(key);
+                    let _ = self.fallback.delete(&tombstone_key(key));
+                    return Ok(());
+                }
+                Err(AppError::Storage(cause)) => {
+                    self.mark_primary_dead(&cause);
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        self.fallback.delete(key)?;
+        self.fallback.write(&tombstone_key(key), Some("1"))
     }
 
     /// Wipes both backends so a reset really resets. Both are always
@@ -279,16 +342,21 @@ impl CredentialStore for FallbackCredentialStore {
     }
 }
 
-/// Moves every entry of `file` into `primary` and empties the file. File
-/// values win: they were written while `primary` was unavailable. On a
-/// `primary` failure the file is left untouched (it stays the fallback).
+/// Moves every entry (and replays deletion tombstones) of `file` into
+/// `primary` and empties the file. File values win: they were written while
+/// `primary` was unavailable. On a `primary` failure the file is left
+/// untouched (it stays the fallback).
 pub fn move_file_entries(
     file: &FileCredentialStore,
     primary: &dyn CredentialStore,
 ) -> Result<usize> {
     let entries = file.entries();
     for (key, value) in &entries {
-        primary.write(key, Some(value))?;
+        if let Some(deleted) = key.strip_prefix(TOMBSTONE_PREFIX) {
+            primary.delete(deleted)?;
+        } else {
+            primary.write(key, Some(value))?;
+        }
     }
     if !entries.is_empty() {
         file.delete_all()?;
@@ -692,5 +760,49 @@ pub(crate) mod tests {
         );
         assert!(load_map(&path).is_empty());
         assert_eq!(move_file_entries(&file, &keychain).unwrap(), 0);
+    }
+
+    #[test]
+    fn fallback_keeps_primary_reads_and_replays_delete_tombstones() {
+        let primary = Arc::new(MemoryStore::default());
+        primary.map.lock().insert("from_primary".into(), "p1".into());
+        primary.map.lock().insert("to_delete".into(), "old".into());
+        let fallback = Arc::new(MemoryStore::default());
+        let store = FallbackCredentialStore::new(
+            Box::new(Arc::clone(&primary)),
+            Box::new(Arc::clone(&fallback)),
+        );
+        // Simulate a write-only failure (e.g. Windows 2560-byte limit) by
+        // flipping primary_dead via direct write error, while reads still work.
+        store.mark_primary_dead("size limit");
+        store.write("big", Some("payload")).unwrap();
+        assert_eq!(store.read("big").unwrap().as_deref(), Some("payload"));
+        assert_eq!(
+            store.read("from_primary").unwrap().as_deref(),
+            Some("p1"),
+            "keys only in primary stay readable after a write fallback"
+        );
+        store.delete("to_delete").unwrap();
+        assert_eq!(store.read("to_delete").unwrap(), None);
+
+        // Next launch: move_file_entries replays the deletion tombstone on primary.
+        let (_tmp, path, file) = file_store();
+        for (k, v) in fallback.map.lock().iter() {
+            file.write(k, Some(v)).unwrap();
+        }
+        assert!(move_file_entries(&file, &primary).is_ok());
+        assert_eq!(primary.read("to_delete").unwrap(), None);
+        assert_eq!(primary.read("big").unwrap().as_deref(), Some("payload"));
+        assert!(load_map(&path).is_empty());
+    }
+
+    #[test]
+    fn file_open_cleans_leftover_tmp_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(CREDENTIALS_FILE);
+        let stale = tmp.path().join(format!(".{CREDENTIALS_FILE}.deadbeef.tmp"));
+        std::fs::write(&stale, r#"{"secret":"leaked"}"#).unwrap();
+        let _store = FileCredentialStore::open(&path).unwrap();
+        assert!(!stale.exists());
     }
 }

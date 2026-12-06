@@ -34,12 +34,14 @@ pub async fn app_settings_get(state: State<'_, AppState>) -> Result<AppSettings>
 #[tauri::command]
 pub async fn app_settings_set_transfer_concurrency(state: State<'_, AppState>, n: i64) -> Result<AppSettings> {
     let store = state.store.clone();
-    blocking(move || {
+    let settings = blocking(move || {
         let settings = dapper_store::with_transfer_concurrency(store.load_app_settings(), n);
         store.save_app_settings(&settings)?;
         Ok(settings)
     })
-    .await
+    .await?;
+    state.transfer.set_transfer_concurrency(settings.transfer_concurrency);
+    Ok(settings)
 }
 
 /// Cover-art cache plus transfer staging; staging holds in-flight zip
@@ -66,9 +68,7 @@ pub async fn cover_cache_size(state: State<'_, AppState>) -> Result<u64> {
 /// and cover art, then announces that no server is selected.
 #[tauri::command]
 pub async fn app_reset(state: State<'_, AppState>) -> Result<()> {
-    state.transfer.shutdown().await;
-    state.transfer.cancel_all(None);
-    state.transfer.clear_completed();
+    state.transfer.reset().await;
     state.clear_session().await;
     let (store, creds) = (state.store.clone(), state.creds.clone());
     let library_dir = state.library_dir();

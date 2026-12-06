@@ -1,6 +1,5 @@
 //! Event names and payloads pushed to the UI (see the IPC contract).
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use dapper_audio::PlaybackState;
@@ -13,6 +12,7 @@ pub const SERVER_CHANGED: &str = "server-changed";
 pub const LIBRARY_SYNC: &str = "library-sync";
 pub const LIBRARY_CHANGED: &str = "library-changed";
 pub const PLAYER_STATE: &str = "player-state";
+pub const PLAYER_QUEUE: &str = "player-queue";
 pub const PLAYER_POSITION: &str = "player-position";
 pub const DEVICES: &str = "devices";
 pub const SCROBBLE_IMPORT: &str = "scrobble-import";
@@ -37,11 +37,13 @@ pub struct ActionError {
 }
 
 /// `PlayerState` in types.ts (`durationMs` instead of the engine's `duration`).
+/// The full queue travels on `PLAYER_QUEUE` only when its `Arc` pointer changes
+/// so high-frequency state changes (volume, play/pause) stay tiny.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerState {
     pub current_song: Option<Song>,
-    pub queue: Arc<[Song]>,
+    pub queue_len: usize,
     pub current_index: usize,
     pub is_playing: bool,
     pub is_buffering: bool,
@@ -56,7 +58,7 @@ impl From<&PlaybackState> for PlayerState {
     fn from(s: &PlaybackState) -> Self {
         Self {
             current_song: s.current_song.clone(),
-            queue: s.queue.clone(),
+            queue_len: s.queue.len(),
             current_index: s.current_index,
             is_playing: s.is_playing,
             is_buffering: s.is_buffering,

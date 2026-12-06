@@ -9,7 +9,7 @@ mod sync;
 mod tests;
 mod types;
 
-pub use db::LibraryDb;
+pub use db::{LibraryDb, SongFieldUpdates};
 pub use library::Library;
 pub use types::{
     AlbumSort, LibraryStatus, Page, SearchLimits, SongSort, SortDir, SyncPhase, SyncProgress,

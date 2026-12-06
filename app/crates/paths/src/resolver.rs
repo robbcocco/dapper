@@ -11,11 +11,27 @@ pub fn build_song_path(song: &Song, settings: &DeviceSettings) -> String {
     build_song_path_styled(song, settings, Style::NATIVE, false).unwrap_or_default()
 }
 
-/// `strict`: see [render].
+/// Accepts only short ASCII-alphanumeric extensions so a malicious or broken
+/// `song.suffix` (e.g. `mp3/../../evil`) cannot escape the music root.
+fn safe_extension(raw: Option<&str>) -> &str {
+    match raw {
+        Some(s) if (1..=10).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()) => s,
+        _ => "mp3",
+    }
+}
+
+/// `strict`: see [render]. In production (`strict == false`) also sanitises
+/// `song.suffix` (deliberate deviation from Dart to prevent path traversal).
 pub(crate) fn build_song_path_styled(song: &Song, settings: &DeviceSettings, style: Style, strict: bool) -> Option<String> {
     // When transcoding, the extension follows the target format rather than
     // the source suffix (a FLAC sent as MP3 must be named .mp3).
-    let ext = settings.transcode_format.file_extension().or(song.suffix.as_deref()).unwrap_or("mp3");
+    let ext = settings.transcode_format.file_extension().unwrap_or_else(|| {
+        if strict {
+            song.suffix.as_deref().unwrap_or("mp3")
+        } else {
+            safe_extension(song.suffix.as_deref())
+        }
+    });
     let filename = compose_filename(song, settings, &format!(".{ext}"), strict)?;
     let root = style.resolved_music_root(&settings.device_path, &settings.music_root_folder);
     let artist = || trunc(&to_safe_filename(song.album_artist.as_deref().or(song.artist.as_deref()).unwrap_or("Unknown Artist")));
@@ -236,12 +252,34 @@ pub fn artist_folder(settings: &DeviceSettings, artist_name: &str) -> String {
 
 /// Path of a playlist's M3U file on the device.
 pub fn build_playlist_path(playlist: &Playlist, settings: &DeviceSettings) -> String {
-    build_playlist_path_styled(playlist, settings, Style::NATIVE)
+    build_playlist_path_styled(playlist, settings, Style::NATIVE, false)
 }
 
-pub(crate) fn build_playlist_path_styled(playlist: &Playlist, settings: &DeviceSettings, style: Style) -> String {
-    let dir = style.join_all([settings.device_path.as_str(), &settings.playlist_folder]);
-    style.join_all([dir.as_str(), &format!("{}.m3u", to_safe_filename(&playlist.name))])
+/// Rejects absolute paths, Windows drive-relative paths, or `..` segments in
+/// `playlist_folder` so playlists cannot be written outside the device volume.
+fn safe_playlist_folder(folder: &str) -> &str {
+    let trimmed = dart_trim(folder);
+    let has_drive = trimmed.as_bytes().get(1) == Some(&b':')
+        && trimmed.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
+    if trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || has_drive
+        || trimmed.split(['/', '\\']).any(|seg| seg == "..")
+    {
+        return "Playlists";
+    }
+    folder
+}
+
+/// `strict`: Dart golden-fixture compatibility mode. Production (`false`)
+/// validates `playlist_folder` and truncates the `.m3u` filename to 255 UTF-16
+/// code units (deliberate deviation from Dart).
+pub(crate) fn build_playlist_path_styled(playlist: &Playlist, settings: &DeviceSettings, style: Style, strict: bool) -> String {
+    let folder = if strict { settings.playlist_folder.as_str() } else { safe_playlist_folder(&settings.playlist_folder) };
+    let dir = style.join_all([settings.device_path.as_str(), folder]);
+    let safe = to_safe_filename(&playlist.name);
+    let stem = if strict { safe } else { trunc_utf16(&safe, MAX_PATH_COMPONENT - 4) };
+    style.join_all([dir.as_str(), &format!("{stem}.m3u")])
 }
 
 /// Matches a zip entry's archive path against the expected songs.
@@ -347,5 +385,40 @@ pub fn estimate_total_bytes(song: &Song, settings: &DeviceSettings) -> i64 {
     match (settings.transcode_max_bit_rate, song.duration) {
         (Some(cap), Some(d)) if cap > 0 && d > 0 => cap.wrapping_mul(d).wrapping_mul(1000) / 8,
         _ => size,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suffix_traversal_falls_back_to_mp3() {
+        let s = Song {
+            id: "1".into(),
+            title: "Track".into(),
+            artist: Some("Artist".into()),
+            album: Some("Album".into()),
+            suffix: Some("mp3/../../../../Users/x/Library/LaunchAgents/evil.plist".into()),
+            track: Some(1),
+            ..Default::default()
+        };
+        let mut cfg = DeviceSettings::new("/Volumes/DAP");
+        cfg.music_root_folder = "Music".into();
+        let path = build_song_path(&s, &cfg);
+        assert!(path.starts_with("/Volumes/DAP/Music/"), "{path}");
+        assert!(path.ends_with(".mp3"), "{path}");
+        assert!(!path.contains(".."), "{path}");
+    }
+
+    #[test]
+    fn unsafe_playlist_folder_falls_back_to_playlists() {
+        let pl = Playlist { id: "p1".into(), name: "Mix".into(), ..Default::default() };
+        for bad in ["../outside", "/etc", "a/../../b", "C:\\Windows"] {
+            let mut cfg = DeviceSettings::new("/Volumes/DAP");
+            cfg.playlist_folder = bad.into();
+            let path = build_playlist_path(&pl, &cfg);
+            assert_eq!(path, "/Volumes/DAP/Playlists/Mix.m3u", "for {bad}");
+        }
     }
 }

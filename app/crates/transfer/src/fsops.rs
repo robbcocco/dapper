@@ -97,9 +97,33 @@ pub(crate) fn create_dirs_clean(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Streams `src` onto the device at `dst` (truncating), creating its folder,
-/// then strips macOS sidecars. `on_progress(written, total)` fires at most
-/// every 200 ms. This is the only device write per file.
+/// Suffix for atomic in-flight device writes; leftover files from a crash or
+/// sudden unplug are cleaned during device scan.
+pub const PARTIAL_SUFFIX: &str = ".dapper-part";
+
+fn partial_path_for(dst: &Path) -> PathBuf {
+    let name = dst
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    // Keep the temp name within FAT32/exFAT's 255 UTF-16 code-unit limit.
+    let max_stem = 255usize.saturating_sub(1 + PARTIAL_SUFFIX.len());
+    let mut units = 0usize;
+    let mut end = 0usize;
+    for (i, ch) in name.char_indices() {
+        let len = ch.len_utf16();
+        if units + len > max_stem {
+            break;
+        }
+        units += len;
+        end = i + ch.len_utf8();
+    }
+    dst.with_file_name(format!(".{}{PARTIAL_SUFFIX}", &name[..end]))
+}
+
+/// Streams `src` onto the device via a sibling `.<name>.dapper-part` file,
+/// `sync_all`s it, and atomically renames it onto `dst`. On any error only the
+/// partial file is removed, leaving any pre-existing `dst` intact.
 pub(crate) fn copy_to_device(
     src: &Path,
     dst: &Path,
@@ -113,25 +137,35 @@ pub(crate) fn copy_to_device(
         *DEVICE_WRITES.lock().entry(dst.to_path_buf()).or_default() += 1;
     }
     let total = fs::metadata(src)?.len() as i64;
-    let mut reader = File::open(src)?;
-    let mut writer = File::create(dst)?;
-    let mut buf = vec![0u8; COPY_BUFFER];
-    let mut written = 0i64;
-    let mut last = Instant::now();
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
+    let part = partial_path_for(dst);
+    let res = (|| {
+        let mut reader = File::open(src)?;
+        let mut writer = File::create(&part)?;
+        let mut buf = vec![0u8; COPY_BUFFER];
+        let mut written = 0i64;
+        let mut last = Instant::now();
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n])?;
+            written += n as i64;
+            if total > 0 && last.elapsed() >= PROGRESS_INTERVAL {
+                last = Instant::now();
+                on_progress(written.min(total), total);
+            }
         }
-        writer.write_all(&buf[..n])?;
-        written += n as i64;
-        if total > 0 && last.elapsed() >= PROGRESS_INTERVAL {
-            last = Instant::now();
-            on_progress(written.min(total), total);
-        }
+        writer.flush()?;
+        writer.sync_all()?;
+        drop(writer);
+        fs::rename(&part, dst)
+    })();
+    if res.is_err() {
+        remove_quietly(&part);
+        return res;
     }
-    writer.flush()?;
-    drop(writer);
+    dapper_platform::remove_macos_sidecar(&part);
     dapper_platform::remove_macos_sidecar(dst);
     Ok(())
 }
@@ -154,7 +188,7 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 /// `p.isWithin(parent, child)`: strictly inside, after normalisation.
-fn is_within(parent: &Path, child: &Path) -> bool {
+pub(crate) fn is_within(parent: &Path, child: &Path) -> bool {
     let (p, c) = (normalize(parent), normalize(child));
     c != p && c.starts_with(&p)
 }
@@ -224,7 +258,7 @@ pub(crate) fn extract_zip_entries(
             continue;
         }
         let name = entry.name().map_err(|e| e.to_string())?.into_owned();
-        if name.contains("..") {
+        if name.split(['/', '\\']).any(|seg| seg == "..") {
             tracing::debug!("zip: parent traversal: {name}");
             continue;
         }

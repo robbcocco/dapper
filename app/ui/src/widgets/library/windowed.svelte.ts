@@ -10,6 +10,7 @@ export class Windowed<T> {
   #chunks = $state.raw<ReadonlyMap<number, T[]>>(new Map());
   #inflight = new Map<number, Promise<void>>();
   #gen = 0;
+  #hasTotalForGen = false;
   readonly #fetch: (offset: number, limit: number) => Promise<Page<T>>;
   readonly #size: number;
 
@@ -29,6 +30,7 @@ export class Windowed<T> {
   /** Drops everything and fetches the first chunk (server switch, sort change, library change). */
   reset(): Promise<void> {
     this.#gen++;
+    this.#hasTotalForGen = false;
     this.#inflight.clear();
     this.#chunks = new Map();
     this.total = null;
@@ -36,12 +38,14 @@ export class Windowed<T> {
     return this.#load(0);
   }
 
-  /** Refetches the loaded chunks in place, keeping rows visible meanwhile (library-changed). */
+  /** Refetches loaded and previously in-flight chunks in place, keeping rows visible meanwhile. */
   async refresh(): Promise<void> {
-    const loaded = [...this.#chunks.keys()];
+    const targets = new Set<number>([...this.#chunks.keys(), ...this.#inflight.keys()]);
     this.#gen++;
+    this.#hasTotalForGen = false;
     this.#inflight.clear();
-    await Promise.all((loaded.length ? loaded : [0]).map((c) => this.#load(c)));
+    const list = targets.size > 0 ? [...targets] : [0];
+    await Promise.all(list.map((c) => this.#load(c)));
   }
 
   /** Ensures rows [start, end) are loaded. */
@@ -61,7 +65,16 @@ export class Windowed<T> {
     const p = this.#fetch(chunk * this.#size, this.#size)
       .then((page) => {
         if (gen !== this.#gen) return;
-        this.total = page.total;
+        // Before the first sync `page.total` is a lower bound; avoid shrinking it
+        // when an earlier chunk resolves after a later one.
+        if (!this.#hasTotalForGen) {
+          this.total = page.total;
+          this.#hasTotalForGen = true;
+        } else if (page.items.length < this.#size) {
+          this.total = Math.min(this.total ?? page.total, page.total);
+        } else {
+          this.total = Math.max(this.total ?? 0, page.total);
+        }
         this.error = null;
         const next = new Map(this.#chunks);
         next.set(chunk, page.items);

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use dapper_domain::{Result, Song};
@@ -12,6 +13,7 @@ use crate::state::AppState;
 #[derive(Serialize)]
 pub struct PlayerSnapshot {
     state: PlayerState,
+    queue: Arc<[Song]>,
     position: PlayerPosition,
 }
 
@@ -26,12 +28,22 @@ pub fn player_state(state: State<'_, AppState>) -> PlayerSnapshot {
         position_ms: events::millis(state.player.position()),
         duration_ms: events::millis(s.duration),
     };
-    PlayerSnapshot { state: PlayerState::from(&s), position }
+    PlayerSnapshot {
+        state: PlayerState::from(&s),
+        queue: s.queue,
+        position,
+    }
 }
 
 #[tauri::command]
-pub fn player_play_songs(state: State<'_, AppState>, songs: Vec<Song>, start_index: i64) {
+pub fn player_jump(state: State<'_, AppState>, index: i64) {
+    state.player.jump(start_index(index));
+}
+
+#[tauri::command]
+pub async fn player_play_songs(state: State<'_, AppState>, songs: Vec<Song>, start_index: i64) -> Result<()> {
     state.player.set_queue(songs, self::start_index(start_index));
+    Ok(())
 }
 
 #[tauri::command]

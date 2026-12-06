@@ -104,6 +104,39 @@ impl SecretBackend for CredentialManager {
             Err(e) => Err(storage_error("delete", e)),
         }
     }
+
+    fn delete_all(&self) -> Result<bool> {
+        let filter = HSTRING::from(format!("{}/*", self.service));
+        let mut count: u32 = 0;
+        let mut creds: *mut *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: valid filter and out-pointers.
+        match unsafe { CredEnumerateW(&filter, None, &mut count, &mut creds) } {
+            Err(e) if is_not_found(&e) => return Ok(true),
+            Err(e) => return Err(storage_error("enumerate", e)),
+            Ok(()) => {}
+        }
+        let mut first_err = None;
+        // SAFETY: CredEnumerateW returned `count` valid pointers.
+        let slice = unsafe { std::slice::from_raw_parts(creds, count as usize) };
+        for &ptr in slice {
+            if ptr.is_null() {
+                continue;
+            }
+            let target = unsafe { (*ptr).TargetName.to_hstring() };
+            match unsafe { CredDeleteW(&target, CRED_TYPE_GENERIC, None) } {
+                Ok(()) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) if first_err.is_none() => first_err = Some(storage_error("delete", e)),
+                Err(_) => {}
+            }
+        }
+        // SAFETY: allocated by CredEnumerateW.
+        unsafe { CredFree(creds as *const c_void) };
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(true),
+        }
+    }
 }
 
 pub(super) fn read_legacy(legacy_support_dir: &Path) -> Result<HashMap<String, String>> {

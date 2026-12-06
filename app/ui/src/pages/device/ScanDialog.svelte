@@ -1,7 +1,7 @@
 <script lang="ts">
   import * as api from '../../lib/api';
   import { toAppError } from '../../lib/ipc';
-  import type { FileDuplicate, PruneResult, ScanProgress, ScanReport, TagSanitizeResult } from '../../lib/types';
+  import type { FileDuplicate, PrunePreview, PruneResult, ScanProgress, ScanReport, TagSanitizeResult } from '../../lib/types';
   import Button from '../../widgets/Button.svelte';
   import Dialog from '../../widgets/Dialog.svelte';
   import Icon from '../../widgets/Icon.svelte';
@@ -13,9 +13,12 @@
 
   let status = $state('Starting scan…');
   let result = $state<ScanReport | null>(null);
+  let scanError = $state<string | null>(null);
+  let attempt = $state(0);
 
   let pruning = $state(false);
   let pruneStatus = $state('');
+  let prunePreview = $state<PrunePreview | null>(null);
   let pruneResult = $state<PruneResult | null>(null);
 
   let sanitizing = $state(false);
@@ -33,15 +36,61 @@
 
   $effect(() => {
     const path = devicePath;
+    void attempt;
+    let stale = false;
+    let done = false;
+    status = 'Starting scan…';
+    scanError = null;
+    result = null;
     api
-      .deviceScan(path, false, false, (p) => (status = describe(p)))
-      .then((r) => (result = r))
-      .catch((e: unknown) => (status = `Error: ${toAppError(e).message}`));
+      .deviceScan(path, false, false, (p) => {
+        if (!stale) status = describe(p);
+      })
+      .then((r) => {
+        done = true;
+        if (!stale) result = r;
+      })
+      .catch((e: unknown) => {
+        done = true;
+        if (!stale) scanError = toAppError(e).message;
+      });
+    return () => {
+      stale = true;
+      if (!done) void api.deviceScanCancel();
+    };
   });
 
-  // Prune and tag-clean ride on the scan command; the refreshed scan stats replace
-  // the previous ones (with any file duplicates already resolved here dropped).
-  async function runPrune(): Promise<void> {
+  function cancelAndClose(): void {
+    onClose();
+  }
+
+  // Dry-run first so the user sees exact counts and confirms before deleting.
+  async function previewPrune(): Promise<void> {
+    pruning = true;
+    pruneStatus = 'Checking library…';
+    prunePreview = null;
+    try {
+      const p = await api.devicePrunePreview(devicePath);
+      if (p.songsToRemove === 0) {
+        pruneResult = {
+          songsRemoved: 0,
+          bytesFreed: 0,
+          skippedUnknownFolders: p.skippedUnknownFolders,
+          errors: [],
+        };
+      } else {
+        prunePreview = p;
+      }
+      pruneStatus = '';
+    } catch (e) {
+      pruneStatus = `Error: ${toAppError(e).message}`;
+    } finally {
+      pruning = false;
+    }
+  }
+
+  async function confirmPrune(): Promise<void> {
+    prunePreview = null;
     pruning = true;
     pruneStatus = 'Starting prune…';
     try {
@@ -69,8 +118,7 @@
     }
   }
 
-  const deletable = (dup: FileDuplicate): string[] =>
-    dup.correctFilename === null ? [] : dup.filenames.filter((f) => f !== dup.correctFilename);
+  const deletable = (dup: FileDuplicate): string[] => dup.deletableFilenames;
 
   async function resolve(dup: FileDuplicate): Promise<void> {
     deleteError = null;
@@ -85,18 +133,25 @@
     }
   }
 
-  /** Correct file first, then the deletable ones. */
-  const ordered = (dup: FileDuplicate): string[] => [
-    ...(dup.correctFilename !== null ? [dup.correctFilename] : []),
-    ...dup.filenames.filter((f) => f !== dup.correctFilename),
-  ];
+  /** Kept files first, then the deletable ones. */
+  const ordered = (dup: FileDuplicate): string[] => {
+    const delSet = new Set(dup.deletableFilenames);
+    return [...dup.filenames.filter((f) => !delSet.has(f)), ...dup.filenames.filter((f) => delSet.has(f))];
+  };
 
   const hasDuplicates = $derived(!!result && (result.manifestDuplicates.length > 0 || result.fileDuplicates.length > 0));
 </script>
 
-<Dialog title="Scan Device Library" width={488} dismissible={false} onclose={onClose}>
+<Dialog
+  title="Scan Device Library"
+  width={488}
+  dismissible={scanError !== null || (result !== null && !pruning && !sanitizing)}
+  onclose={onClose}
+>
   <div class="scan">
-    {#if result === null}
+    {#if scanError !== null}
+      <div class="error">{scanError}</div>
+    {:else if result === null}
       <div class="progress">
         <Spinner size={32} stroke={3} />
         <span>{status}</span>
@@ -119,13 +174,14 @@
               <div class="dup">
                 <div class="folder" title={dup.folderPath}>{dup.folderPath}</div>
                 {#each ordered(dup) as name (name)}
-                  {@const correct = name === dup.correctFilename}
-                  <div class="file" class:correct>
-                    <Icon name={correct ? 'check_circle' : 'cancel'} size={12} color={correct ? '#4caf50' : '#ff5252'} />
+                  {@const willDelete = del.includes(name)}
+                  {@const kept = dup.correctFilename !== null && !willDelete}
+                  <div class="file" class:correct={kept}>
+                    <Icon name={kept ? 'check_circle' : 'cancel'} size={12} color={kept ? '#4caf50' : '#ff5252'} />
                     <span>{name}</span>
                   </div>
                 {/each}
-                {#if dup.correctFilename !== null}
+                {#if del.length > 0}
                   <button type="button" class="delete" onclick={() => resolve(dup)}>
                     <Icon name="delete" size={13} />
                     Delete {plural(del.length, 'duplicate')}
@@ -146,7 +202,7 @@
             {#each result.manifestDuplicates as dup (dup.songId)}
               <div class="mdup">
                 <div class="title">{dup.title}</div>
-                {#each dup.folderPaths as path (path)}
+                {#each dup.folderPaths as path, i (`${i}:${path}`)}
                   <div class="folder" title={path}>&nbsp;&nbsp;{path}</div>
                 {/each}
               </div>
@@ -164,13 +220,38 @@
       {#if pruneResult}
         {@render stat('Orphan songs removed', String(pruneResult.songsRemoved))}
         {@render stat('Space freed', formatBytes(pruneResult.bytesFreed))}
+        {#if pruneResult.skippedUnknownFolders > 0}
+          <div class="small muted">
+            Skipped {plural(pruneResult.skippedUnknownFolders, 'folder')} with no songs from the current server
+          </div>
+        {/if}
         {#if pruneResult.errors.length > 0}
           <div class="small warn">{pruneResult.errors.length} file(s) could not be deleted</div>
         {/if}
       {:else if pruning}
         {@render running(pruneStatus)}
+      {:else if prunePreview}
+        <div class="action">
+          <div class="action-text">
+            <div class="action-title">
+              Delete {plural(prunePreview.songsToRemove, 'orphan song')} ({formatBytes(prunePreview.bytesToFree)})?
+            </div>
+            {#if prunePreview.highRemovalRatio}
+              <div class="small warn">
+                More than half of the device library ({prunePreview.songsToRemove}/{prunePreview.totalSongs}) would be removed.
+              </div>
+            {/if}
+            {#if prunePreview.skippedUnknownFolders > 0}
+              <div class="small muted">
+                {plural(prunePreview.skippedUnknownFolders, 'folder')} from other servers will be kept untouched.
+              </div>
+            {/if}
+          </div>
+          <button type="button" class="link" onclick={() => (prunePreview = null)}>Cancel</button>
+          <button type="button" class="link orange" onclick={confirmPrune}>Confirm</button>
+        </div>
       {:else}
-        {@render action('Prune orphan files', 'Remove songs no longer in the library', 'Prune', 'orange', runPrune)}
+        {@render action('Prune orphan files', 'Remove songs no longer in the library', 'Prune', 'orange', previewPrune)}
         {#if pruneStatus}<div class="small muted">{pruneStatus}</div>{/if}
       {/if}
 
@@ -200,8 +281,13 @@
   </div>
 
   {#snippet footer()}
-    {#if result !== null}
-      <Button variant="text" onclick={onClose}>Done</Button>
+    {#if scanError !== null}
+      <Button variant="text" onclick={onClose}>Close</Button>
+      <Button variant="primary" onclick={() => attempt++}>Retry</Button>
+    {:else if result === null}
+      <Button variant="text" onclick={cancelAndClose}>Cancel</Button>
+    {:else}
+      <Button variant="text" disabled={pruning || sanitizing} onclick={onClose}>Done</Button>
     {/if}
   {/snippet}
 </Dialog>
@@ -239,6 +325,10 @@
   }
   .progress :global(.sp) {
     color: var(--color-accent);
+  }
+  .error {
+    padding: 8px 0;
+    color: #ff5252;
   }
   .stat {
     display: flex;

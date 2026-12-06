@@ -349,30 +349,34 @@ fn apply(meta: &mut FlacMetadata, opts: &FlacCleanOptions) -> Option<(FlacCleanO
     (bytes.len() as u64 <= meta.audio_start).then_some((outcome, bytes))
 }
 
-/// Writes `metadata` at the start of `file`, moves the audio that began at
-/// `audio_start` up behind it and truncates the tail. Source is always at or
-/// after the destination, so chunked forward copying never overwrites
-/// unread bytes.
-fn rewrite_in_place(file: &mut File, metadata: &[u8], audio_start: u64) -> io::Result<()> {
-    let file_len = file.metadata()?.len();
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(metadata)?;
-    let mut src = audio_start;
-    let mut dst = metadata.len() as u64;
-    if src != dst {
-        let mut buf = vec![0u8; COPY_BUFFER.min((file_len - src) as usize)];
-        while src < file_len {
-            let n = buf.len().min((file_len - src) as usize);
-            file.seek(SeekFrom::Start(src))?;
-            file.read_exact(&mut buf[..n])?;
-            file.seek(SeekFrom::Start(dst))?;
-            file.write_all(&buf[..n])?;
-            src += n as u64;
-            dst += n as u64;
-        }
-        file.set_len(dst)?;
+/// Crash-safe rewrite of `path`: when the audio payload moves (header shrank),
+/// streams into a unique sibling temp file, `sync_all`s and atomically renames
+/// over `path`, so a crash or unplug mid-copy never corrupts the FLAC. When the
+/// header size is unchanged, writes the header directly and syncs.
+fn rewrite_file_safely(path: &Path, mut file: File, metadata: &[u8], audio_start: u64) -> io::Result<()> {
+    if metadata.len() as u64 == audio_start {
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(metadata)?;
+        return file.sync_all();
     }
-    file.sync_all()
+    let tmp = crate::atomic_file::unique_tmp_path(path);
+    let res = (|| {
+        let mut out = File::create(&tmp)?;
+        out.write_all(metadata)?;
+        copy_from(&mut file, audio_start, &mut out)?;
+        out.flush()?;
+        out.sync_all()?;
+        drop(out);
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return res;
+    }
+    dapper_platform::remove_macos_sidecar(&tmp);
+    dapper_platform::remove_macos_sidecar(path);
+    Ok(())
 }
 
 /// Cleans a FLAC file in place with one metadata parse; the result is
@@ -387,7 +391,7 @@ pub fn clean_flac_file(path: &Path, opts: &FlacCleanOptions) -> io::Result<FlacC
         return Ok(FlacCleanOutcome::default());
     };
     let Some((outcome, bytes)) = apply(&mut meta, opts) else { return Ok(FlacCleanOutcome::default()) };
-    rewrite_in_place(&mut file, &bytes, meta.audio_start)?;
+    rewrite_file_safely(path, file, &bytes, meta.audio_start)?;
     Ok(outcome)
 }
 
@@ -708,5 +712,27 @@ mod tests {
         let mut out = Vec::new();
         clean_flac_copy(&src, &mut out, &FlacCleanOptions::new(false, false)).unwrap();
         assert_eq!(out, original);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_rewrite_preserves_original_flac_and_cleans_temp() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (original, _) = picture_flac(900, 1200, (900, 1200));
+        let p = write_tmp(dir.path(), "keep.flac", &original);
+        // Read-only directory prevents creating the sibling temp file, simulating
+        // a failure when audio would have moved.
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let res = clean_flac_file(&p, &FlacCleanOptions::new(true, true));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(res.is_err());
+        assert_eq!(fs::read(&p).unwrap(), original, "original FLAC must remain intact on rewrite error");
+        let temps: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(temps.is_empty());
     }
 }

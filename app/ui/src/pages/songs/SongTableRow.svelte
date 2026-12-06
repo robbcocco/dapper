@@ -32,15 +32,21 @@
   const isStarred = $derived(song !== null && starred.has(song.id));
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events -->
 <div
   class="row"
   class:selected
   class:playing
   role="row"
-  tabindex="-1"
+  tabindex="0"
   aria-selected={selected}
   {onclick}
+  onkeydown={(e) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.currentTarget.click();
+    }
+  }}
   oncontextmenu={(e) => {
     e.preventDefault();
     if (song) oncontextmenu(e);
@@ -106,6 +112,10 @@
   }
   .row:hover {
     background: var(--color-surface-hover);
+  }
+  .row:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: -2px;
   }
   .playing {
     background: rgba(10, 132, 255, 0.11);

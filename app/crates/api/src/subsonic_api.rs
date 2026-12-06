@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
-use std::path::Path;
 
 use async_trait::async_trait;
 use dapper_domain::{
@@ -11,7 +10,6 @@ use lru::LruCache;
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::dto::{AlbumDto, ArtistDto, PlaylistDto, SongDto};
@@ -23,6 +21,8 @@ const COVER_ART_URI_CACHE_CAP: usize = 1024;
 // Session LRU for getAlbum: direct callers (play artist iterating albums)
 // would otherwise refetch on every invocation.
 const ALBUM_CACHE_CAP: usize = 50;
+// Cap repeated query params per GET so large playlist imports never hit HTTP 414.
+const PLAYLIST_MUTATION_CHUNK: usize = 100;
 
 /// `getScanStatus` result.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -168,6 +168,12 @@ impl SubsonicApi {
         Ok(album)
     }
 
+    /// Drops all cached albums so mutations (star, rating, metadata, cover)
+    /// are visible on the next read.
+    pub fn invalidate_albums(&self) {
+        self.albums.lock().clear();
+    }
+
     /// Paged `getAlbumList2` (`type` e.g. `newest`, `alphabeticalByName`,
     /// `byGenre` — the latter requires `genre`).
     pub async fn get_album_list2(
@@ -237,17 +243,6 @@ impl SubsonicApi {
         })
     }
 
-    pub async fn search(&self, query: &str) -> Result<Vec<Song>> {
-        let params: Params = vec![
-            ("query", query.into()),
-            ("artistCount", "0".into()),
-            ("albumCount", "0".into()),
-            ("songCount", "50".into()),
-        ];
-        let r = self.client.get(ep::SEARCH3, &params).await?;
-        songs(at(&r, &["searchResult3", "song"]))
-    }
-
     /// Paged song-only `search3`; an empty query pages the whole library.
     pub async fn search3_songs(&self, query: &str, count: i64, offset: i64) -> Result<Vec<Song>> {
         let params: Params = vec![
@@ -261,18 +256,58 @@ impl SubsonicApi {
         songs(at(&r, &["searchResult3", "song"]))
     }
 
-    pub async fn get_all_songs(&self, count: i64, offset: i64) -> Result<Vec<Song>> {
-        self.search3_songs("", count, offset).await
-    }
-
     pub async fn create_playlist(&self, name: &str, song_ids: &[String]) -> Result<Playlist> {
+        let first_len = song_ids.len().min(PLAYLIST_MUTATION_CHUNK);
         let mut params: Params = vec![("name", name.into())];
-        params.extend(song_ids.iter().map(|id| ("songId", id.clone())));
+        params.extend(song_ids[..first_len].iter().map(|id| ("songId", id.clone())));
         let r = self.client.get(ep::CREATE_PLAYLIST, &params).await?;
-        Ok(object::<PlaylistDto>(r.get("playlist"), "createPlaylist returned no playlist")?.into())
+        let mut playlist: Playlist =
+            object::<PlaylistDto>(r.get("playlist"), "createPlaylist returned no playlist")?.into();
+        for chunk in song_ids[first_len..].chunks(PLAYLIST_MUTATION_CHUNK) {
+            self.update_playlist(&playlist.id, None, chunk, &[]).await?;
+        }
+        if song_ids.len() > first_len {
+            playlist.song_count = song_ids.len() as i64;
+        }
+        Ok(playlist)
     }
 
     pub async fn update_playlist(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        song_ids_to_add: &[String],
+        song_indexes_to_remove: &[i64],
+    ) -> Result<()> {
+        if song_ids_to_add.len() <= PLAYLIST_MUTATION_CHUNK
+            && song_indexes_to_remove.len() <= PLAYLIST_MUTATION_CHUNK
+        {
+            return self
+                .update_playlist_once(id, name, song_ids_to_add, song_indexes_to_remove)
+                .await;
+        }
+        // Remove in descending index order across chunks so earlier chunks do
+        // not shift remaining indexes.
+        let mut pending_name = name;
+        if !song_indexes_to_remove.is_empty() {
+            let mut desc = song_indexes_to_remove.to_vec();
+            desc.sort_unstable_by(|a, b| b.cmp(a));
+            for chunk in desc.chunks(PLAYLIST_MUTATION_CHUNK) {
+                self.update_playlist_once(id, pending_name.take(), &[], chunk)
+                    .await?;
+            }
+        }
+        for chunk in song_ids_to_add.chunks(PLAYLIST_MUTATION_CHUNK) {
+            self.update_playlist_once(id, pending_name.take(), chunk, &[])
+                .await?;
+        }
+        if let Some(n) = pending_name {
+            self.update_playlist_once(id, Some(n), &[], &[]).await?;
+        }
+        Ok(())
+    }
+
+    async fn update_playlist_once(
         &self,
         id: &str,
         name: Option<&str>,
@@ -343,8 +378,9 @@ impl SubsonicApi {
                 ep::SET_RATING,
                 &[("id", id.into()), ("rating", rating.to_string())],
             )
-            .await
-            .map(drop)
+            .await?;
+        self.invalidate_albums();
+        Ok(())
     }
 
     /// `submission=false` is the "now playing" ping; `time_ms` backdates an
@@ -368,15 +404,17 @@ impl SubsonicApi {
     pub async fn star(&self, id: &str) -> Result<()> {
         self.client
             .get(ep::STAR, &[("id", id.into())])
-            .await
-            .map(drop)
+            .await?;
+        self.invalidate_albums();
+        Ok(())
     }
 
     pub async fn unstar(&self, id: &str) -> Result<()> {
         self.client
             .get(ep::UNSTAR, &[("id", id.into())])
-            .await
-            .map(drop)
+            .await?;
+        self.invalidate_albums();
+        Ok(())
     }
 
     pub async fn get_starred2(&self) -> Result<StarredIds> {
@@ -459,17 +497,6 @@ impl SubsonicApi {
     /// transcoding options on this endpoint.
     pub fn zip_uri(&self, id: &str) -> Url {
         self.download_uri(id)
-    }
-
-    /// Streams `url` into `dest` over this client's connection pool.
-    pub async fn download_to_file(
-        &self,
-        url: &str,
-        dest: &Path,
-        on_progress: impl FnMut(u64, Option<u64>),
-        cancel: CancellationToken,
-    ) -> Result<u64> {
-        crate::download_to_file(self.client.http(), url, dest, on_progress, cancel).await
     }
 }
 

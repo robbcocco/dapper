@@ -22,6 +22,12 @@ pub trait SecretBackend: Send + Sync {
     fn get(&self, key: &str) -> Result<Option<String>>;
     fn set(&self, key: &str, value: &str) -> Result<()>;
     fn delete(&self, key: &str) -> Result<()>;
+    /// Deletes every key owned by this service (including orphaned per-id
+    /// secrets). Returns `Ok(true)` when handled natively, or `Ok(false)` to
+    /// fall back to key-by-key deletion.
+    fn delete_all(&self) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// macOS: one generic-password item (service = `service`) in the login

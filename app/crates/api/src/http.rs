@@ -49,12 +49,20 @@ pub(crate) fn join(base: &Url, path: &str) -> Url {
 }
 
 pub(crate) fn parse_base(base_url: &str) -> dapper_domain::Result<Url> {
-    Url::parse(base_url.trim()).map_err(|e| {
+    let trimmed = base_url.trim();
+    let url = Url::parse(trimmed).map_err(|e| {
         AppError::Other(format!(
             "Invalid server URL '{}': {e}",
             redact_userinfo(base_url)
         ))
-    })
+    })?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err(AppError::Other(format!(
+            "Invalid server URL '{}': must start with http:// or https://",
+            redact_userinfo(base_url)
+        )));
+    }
+    Ok(url)
 }
 
 /// `raw` with any `user:pass@` authority prefix replaced by `***@`, for
@@ -111,5 +119,9 @@ mod tests {
             !err.contains("s3cret") && err.contains("***@ho st"),
             "{err}"
         );
+        // Scheme-less host:port must not parse as scheme "localhost:".
+        assert!(parse_base("localhost:4533").is_err());
+        assert!(parse_base("ftp://host").is_err());
+        assert!(parse_base("http://localhost:4533").is_ok());
     }
 }

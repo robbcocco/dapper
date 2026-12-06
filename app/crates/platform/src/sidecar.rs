@@ -14,13 +14,6 @@ pub fn remove_macos_sidecar(path: &Path) {
     let _ = path;
 }
 
-/// Batch form of [`remove_macos_sidecar`] used after zip extraction.
-pub fn remove_macos_sidecars<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) {
-    for path in paths {
-        remove_macos_sidecar(path.as_ref());
-    }
-}
-
 #[cfg(target_os = "macos")]
 fn remove_sidecar_file(path: &Path) {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
@@ -93,18 +86,8 @@ mod tests {
     }
 
     #[test]
-    fn batch_and_missing_files_are_ignored() {
+    fn missing_file_is_ignored() {
         let dir = tempfile::tempdir().unwrap();
-        let a = dir.path().join("a.mp3");
-        let b = dir.path().join("b.mp3");
-        std::fs::write(&a, b"a").unwrap();
-        std::fs::write(dir.path().join("._a.mp3"), b"s").unwrap();
-        xattr::set(&a, "user.k", b"v").unwrap();
-
-        remove_macos_sidecars([&a, &b, &dir.path().join("missing.mp3")]);
-
-        assert!(!dir.path().join("._a.mp3").exists());
-        assert!(user_xattrs(&a).is_empty());
-        assert!(!b.exists());
+        remove_macos_sidecar(&dir.path().join("missing.mp3"));
     }
 }

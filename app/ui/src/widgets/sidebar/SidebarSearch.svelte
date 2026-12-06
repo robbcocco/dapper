@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import TextField from '../TextField.svelte';
+  import { selectedSection } from '../../lib/stores/navigation.svelte';
   import { search } from '../../lib/stores/search.svelte';
 
   const isMac = typeof navigator !== 'undefined' && navigator.platform.toUpperCase().includes('MAC');
@@ -41,6 +42,16 @@
   $effect(() => {
     search.input = inputEl ?? null;
     return () => (search.input = null);
+  });
+
+  // Cancel any pending debounce when navigating to another sidebar section.
+  let prevSection = untrack(() => selectedSection.value);
+  $effect(() => {
+    const sec = selectedSection.value;
+    if (sec === prevSection) return;
+    prevSection = sec;
+    clearTimeout(timer);
+    if (search.query === '' && text !== '') text = '';
   });
 
   $effect(() => () => clearTimeout(timer));

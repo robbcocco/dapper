@@ -1,11 +1,17 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// `<path>.tmp`, the sibling written before the rename.
-pub(crate) fn tmp_path(path: &Path) -> PathBuf {
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Unique sibling temp path so concurrent writers never collide on the same
+/// `.tmp` file.
+pub(crate) fn unique_tmp_path(path: &Path) -> PathBuf {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".tmp");
+    name.push(format!(".{pid}.{seq}.tmp"));
     path.with_file_name(name)
 }
 
@@ -14,7 +20,7 @@ pub(crate) fn tmp_path(path: &Path) -> PathBuf {
 /// leaves the previous file intact. On macOS the AppleDouble `._` sidecar
 /// the OS creates on FAT/exFAT is removed afterwards.
 pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let tmp = tmp_path(path);
+    let tmp = unique_tmp_path(path);
     let res = (|| {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(contents)?;
@@ -26,6 +32,7 @@ pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
         return res;
     }
+    dapper_platform::remove_macos_sidecar(&tmp);
     dapper_platform::remove_macos_sidecar(path);
     Ok(())
 }
@@ -41,7 +48,12 @@ mod tests {
         fs::write(&path, "old").unwrap();
         write_atomic(&path, b"new").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert!(!tmp_path(&path).exists());
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
     }
 
     #[cfg(target_os = "macos")]

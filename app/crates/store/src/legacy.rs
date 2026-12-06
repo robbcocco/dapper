@@ -14,9 +14,10 @@ use crate::{keys, queue, settings};
 
 /// `meta` key recording that the file/database import ran (value: unix seconds).
 pub const LEGACY_IMPORT_MARKER: &str = "legacy_flutter_import";
-/// `meta` key recording that Flutter's secure storage was read successfully.
-/// Kept separate so an unreadable keychain (e.g. a build lacking the keychain
-/// entitlement) is retried on later launches without redoing the rest.
+/// `meta` key recording that Flutter's fallback `credentials.json` import ran.
+pub const LEGACY_CRED_FILE_IMPORT_MARKER: &str = "legacy_flutter_cred_file_import";
+/// `meta` key recording that Flutter's secure storage import reached a
+/// terminal state (succeeded or permanently unreadable due to missing entitlement).
 pub const LEGACY_SECRETS_IMPORT_MARKER: &str = "legacy_flutter_secrets_import";
 
 pub const LEGACY_DB_FILE: &str = "dapper.db";
@@ -72,8 +73,9 @@ pub fn import_legacy_with(
 ) -> Result<ImportReport> {
     let mut report = ImportReport::default();
     let files_done = store.meta_get(LEGACY_IMPORT_MARKER)?.is_some();
+    let cred_file_done = store.meta_get(LEGACY_CRED_FILE_IMPORT_MARKER)?.is_some();
     let secrets_done = store.meta_get(LEGACY_SECRETS_IMPORT_MARKER)?.is_some();
-    if files_done && secrets_done {
+    if files_done && cred_file_done && secrets_done {
         report.already_imported = true;
         return Ok(report);
     }
@@ -87,7 +89,20 @@ pub fn import_legacy_with(
         import_queue(legacy_dir, store, &mut report);
         store.meta_set(LEGACY_IMPORT_MARKER, &now)?;
     }
-    if !secrets_done && import_secrets(legacy_dir, creds, read_legacy_secrets, &mut report) {
+    let mut file_imported_keys = std::collections::HashSet::new();
+    if !cred_file_done {
+        file_imported_keys = import_credential_file(legacy_dir, creds, &mut report);
+        store.meta_set(LEGACY_CRED_FILE_IMPORT_MARKER, &now)?;
+    }
+    if !secrets_done
+        && import_keychain_secrets(
+            legacy_dir,
+            creds,
+            read_legacy_secrets,
+            &file_imported_keys,
+            &mut report,
+        )
+    {
         store.meta_set(LEGACY_SECRETS_IMPORT_MARKER, &now)?;
     }
     if !report.issues.is_empty() {
@@ -254,25 +269,47 @@ fn import_queue(legacy_dir: &Path, store: &Store, report: &mut ImportReport) {
     }
 }
 
-/// Returns whether Flutter's secure storage was read (the retry condition).
-fn import_secrets(
+/// Imports Flutter's fallback `credentials.json` once (separate from keychain
+/// import so a permanently unreadable keychain never re-imports deleted creds).
+/// Returns the keys written so a keychain read in the same launch can override
+/// them (matching Flutter's precedence) without touching pre-existing new data.
+fn import_credential_file(
+    legacy_dir: &Path,
+    creds: &dyn CredentialStore,
+    report: &mut ImportReport,
+) -> std::collections::HashSet<String> {
+    let file_path = legacy_dir.join(LEGACY_CREDENTIALS_FILE);
+    if !file_path.exists() {
+        report.missing.push(LEGACY_CREDENTIALS_FILE.into());
+        return std::collections::HashSet::new();
+    }
+    let entries: BTreeMap<String, String> = credentials::load_map(&file_path);
+    write_missing_secrets(entries, creds, report, &std::collections::HashSet::new())
+}
+
+/// Returns whether the keychain import reached a terminal state (succeeded or
+/// permanently unreadable due to missing entitlement on an ad-hoc build).
+fn import_keychain_secrets(
     legacy_dir: &Path,
     creds: &dyn CredentialStore,
     read_legacy_secrets: impl FnOnce(&Path) -> Result<HashMap<String, String>>,
+    overridable: &std::collections::HashSet<String>,
     report: &mut ImportReport,
 ) -> bool {
-    // Flutter used the keychain whenever it worked and the file only after a
-    // keychain failure, so keychain values win and the file fills gaps.
-    let mut merged: BTreeMap<String, String> = BTreeMap::new();
-    let file_path = legacy_dir.join(LEGACY_CREDENTIALS_FILE);
-    if file_path.exists() {
-        merged.extend(credentials::load_map(&file_path));
-    } else {
-        report.missing.push(LEGACY_CREDENTIALS_FILE.into());
-    }
-    let read_ok = match read_legacy_secrets(legacy_dir) {
+    match read_legacy_secrets(legacy_dir) {
         Ok(secrets) => {
-            merged.extend(secrets);
+            let ordered: BTreeMap<String, String> = secrets.into_iter().collect();
+            write_missing_secrets(ordered, creds, report, overridable);
+            true
+        }
+        Err(e) if is_missing_entitlement(&e) => {
+            // Ad-hoc / unsigned builds can never read Flutter's data-protection
+            // keychain; mark done so it does not warn or retry on every launch.
+            if flutter_data_present(legacy_dir) {
+                report.issues.push(format!("secure storage: {e}"));
+            } else {
+                tracing::debug!("legacy secure storage permanently unavailable (no entitlement): {e}");
+            }
             true
         }
         Err(e) if flutter_data_present(legacy_dir) => {
@@ -281,15 +318,26 @@ fn import_secrets(
                 .push(format!("secure storage: {e} (will retry next launch)"));
             false
         }
-        // No sign the Flutter app ever ran here: nothing worth warning about,
-        // but leave the marker unset so a build that can read it still tries.
         Err(e) => {
             tracing::debug!("legacy secure storage not readable, no Flutter data present: {e}");
             false
         }
-    };
+    }
+}
 
-    for (key, value) in merged {
+fn is_missing_entitlement(e: &dapper_domain::AppError) -> bool {
+    let msg = e.to_string();
+    msg.contains("-34018") || msg.contains("missing keychain entitlement")
+}
+
+fn write_missing_secrets(
+    entries: BTreeMap<String, String>,
+    creds: &dyn CredentialStore,
+    report: &mut ImportReport,
+    overridable: &std::collections::HashSet<String>,
+) -> std::collections::HashSet<String> {
+    let mut written = std::collections::HashSet::new();
+    for (key, value) in entries {
         if !keys::is_app_key(&key) {
             continue;
         }
@@ -304,24 +352,31 @@ fn import_secrets(
                 .push(format!("secure storage: {key} is malformed, skipped"));
             continue;
         }
-        match creds.read(&key) {
-            Ok(Some(_)) => continue,
-            Ok(None) => {}
-            Err(e) => {
-                report
-                    .issues
-                    .push(format!("credential store: reading {key}: {e}"));
-                continue;
+        if !overridable.contains(&key) {
+            match creds.read(&key) {
+                Ok(Some(_)) => continue,
+                Ok(None) => {}
+                Err(e) => {
+                    report
+                        .issues
+                        .push(format!("credential store: reading {key}: {e}"));
+                    continue;
+                }
             }
         }
         match creds.write(&key, Some(&value)) {
-            Ok(()) => report.secrets += 1,
+            Ok(()) => {
+                if !overridable.contains(&key) {
+                    report.secrets += 1;
+                }
+                written.insert(key);
+            }
             Err(e) => report
                 .issues
                 .push(format!("credential store: writing {key}: {e}")),
         }
     }
-    read_ok
+    written
 }
 
 /// Whether the Flutter app left any file behind in `legacy_dir`.
@@ -631,7 +686,7 @@ mod tests {
     fn unreadable_secure_storage_is_quiet_without_flutter_data() {
         let e = env();
         let locked = |_: &Path| -> Result<HashMap<String, String>> {
-            Err(AppError::Storage("missing keychain entitlement".into()))
+            Err(AppError::Storage("keychain locked".into()))
         };
         let r = import_legacy_with(&e.legacy, &e.store, e.creds.as_ref(), locked).unwrap();
         assert!(r.issues.is_empty(), "{:?}", r.issues);
@@ -645,5 +700,32 @@ mod tests {
         std::fs::write(e.legacy.join(LEGACY_WINDOWS_SECRETS_FILE), b"x").unwrap();
         let r = import_legacy_with(&e.legacy, &e.store, e.creds.as_ref(), locked).unwrap();
         assert_eq!(r.issues.len(), 1, "{:?}", r.issues);
+    }
+
+    #[test]
+    fn missing_entitlement_and_wipe_prevent_reimporting_deleted_credentials() {
+        let e = env();
+        std::fs::write(
+            e.legacy.join(LEGACY_CREDENTIALS_FILE),
+            r#"{"password":"old-pw","selected_server_id":"s1"}"#,
+        )
+        .unwrap();
+        let no_ent = |_: &Path| -> Result<HashMap<String, String>> {
+            Err(AppError::Storage(
+                "Keychain legacy read failed: missing keychain entitlement (-34018)".into(),
+            ))
+        };
+        let r1 = import_legacy_with(&e.legacy, &e.store, e.creds.as_ref(), no_ent).unwrap();
+        assert_eq!(r1.secrets, 2);
+        assert!(e.store.meta_get(LEGACY_CRED_FILE_IMPORT_MARKER).unwrap().is_some());
+        assert!(e.store.meta_get(LEGACY_SECRETS_IMPORT_MARKER).unwrap().is_some());
+
+        // User deletes password or runs "Reset all data": must NOT come back on next launch.
+        e.creds.delete_all().unwrap();
+        e.store.wipe_user_data().unwrap();
+        let r2 = import_legacy_with(&e.legacy, &e.store, e.creds.as_ref(), no_ent).unwrap();
+        assert!(r2.already_imported);
+        assert_eq!(e.creds.read("password").unwrap(), None);
+        assert_eq!(e.creds.read("selected_server_id").unwrap(), None);
     }
 }

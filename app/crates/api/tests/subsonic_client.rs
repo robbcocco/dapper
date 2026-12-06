@@ -240,10 +240,16 @@ async fn http_401_and_403_are_auth_errors() {
 
 #[tokio::test]
 async fn non_json_server_error_and_empty_body() {
+    // 502/503/504 gateway errors without an envelope are transient network
+    // failures so cached-library fallback can activate.
     assert_eq!(
         get_with(ResponseTemplate::new(502).set_body_string("<html>bad gateway</html>")).await,
+        Err(AppError::Network("Server error (502)".into()))
+    );
+    assert_eq!(
+        get_with(ResponseTemplate::new(500).set_body_string("<html>err</html>")).await,
         Err(AppError::Subsonic {
-            message: "Server error (502)".into(),
+            message: "Server error (500)".into(),
             code: 0
         })
     );

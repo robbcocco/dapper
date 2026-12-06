@@ -36,8 +36,8 @@ pub use browse::{
     BROWSER_AUDIO_EXTENSIONS, BROWSER_PLAYLIST_EXTENSIONS, DeviceEntry, DeviceEntryKind, delete_files,
     list_device_dir, list_device_folders,
 };
-pub use prune::{PruneResult, prune_device, prune_folders};
-pub use scan::{DeviceDuplicate, FileDuplicate, Progress, ScanReport, scan_device};
+pub use prune::{PrunePreview, PruneResult, preview_prune_device, preview_prune_folders, prune_device, prune_folders};
+pub use scan::{DeviceDuplicate, FileDuplicate, Progress, ScanReport, scan_device, scan_device_cancellable};
 pub use scrobble_import::{SCROBBLE_SUBMIT_CONCURRENCY, ScrobbleImportResult, import_scrobbles};
 pub use sync_plan::{LibrarySyncPlan, build_library_sync_plan};
 pub use sync_status::{album_sync_statuses, artist_sync_statuses, scan_album_folders, song_presence};

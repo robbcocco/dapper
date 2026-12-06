@@ -13,11 +13,16 @@ use serde_json::Value;
 use crate::atomic_file::write_atomic;
 
 pub const CLEAN_CACHE_FILENAME: &str = ".dapper-clean.json";
+const OPTIONS_META_KEY: &str = "__dapper_options__";
 
 /// Insertion-ordered like the Dart map so rewrites keep the file's order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CleanCache {
     pub entries: IndexMap<String, i64>,
+    /// Option signature recorded as a non-integer JSON value (ignored by
+    /// Flutter's `if (v is int)` loader, so `.dapper-clean.json` stays
+    /// byte-compatible with Flutter while invalidating when options change).
+    pub options: Option<String>,
 }
 
 impl CleanCache {
@@ -25,19 +30,52 @@ impl CleanCache {
     /// empty cache; non-integer values are ignored. A leading BOM is dropped
     /// as Dart's UTF-8 decoder does.
     pub fn load(music_root: &Path) -> Self {
-        let entries = fs::read(music_root.join(CLEAN_CACHE_FILENAME))
+        let raw = fs::read(music_root.join(CLEAN_CACHE_FILENAME))
             .ok()
             .and_then(|b| {
                 let b = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b);
                 serde_json::from_slice::<IndexMap<String, Value>>(b).ok()
             })
-            .map(|m| m.into_iter().filter_map(|(k, v)| v.as_i64().map(|v| (k, v))).collect())
             .unwrap_or_default();
-        Self { entries }
+        let options = raw
+            .get(OPTIONS_META_KEY)
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let entries = raw
+            .into_iter()
+            .filter_map(|(k, v)| v.as_i64().map(|v| (k, v)))
+            .collect();
+        Self { entries, options }
+    }
+
+    /// Loads the cache for the active clean options `sig`. If the cache was
+    /// produced with different options (e.g. cover shrinking was off and is
+    /// now enabled), returns an empty cache tagged with `sig` so files are
+    /// re-processed. Legacy caches without an option signature are accepted
+    /// only when `accept_legacy` is true.
+    pub fn load_for_options(music_root: &Path, sig: &str, accept_legacy: bool) -> Self {
+        let mut cache = Self::load(music_root);
+        let compatible = match cache.options.as_deref() {
+            Some(saved) => saved == sig,
+            None => accept_legacy,
+        };
+        if !compatible {
+            cache.entries.clear();
+        }
+        cache.options = Some(sig.to_owned());
+        cache
     }
 
     /// Compact JSON, as Dart's `jsonEncode`.
     pub fn to_json_string(&self) -> String {
+        if let Some(opts) = &self.options {
+            let mut map: IndexMap<&str, Value> = IndexMap::with_capacity(self.entries.len() + 1);
+            map.insert(OPTIONS_META_KEY, Value::String(opts.clone()));
+            for (k, v) in &self.entries {
+                map.insert(k.as_str(), Value::from(*v));
+            }
+            return serde_json::to_string(&map).expect("clean cache serialisation is infallible");
+        }
         serde_json::to_string(&self.entries).expect("clean cache serialisation is infallible")
     }
 

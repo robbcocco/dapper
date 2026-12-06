@@ -31,7 +31,7 @@
       label: 'Albums',
       section: SidebarSection.albums,
       onclick: () => {
-        selectedSection.value = SidebarSection.albums;
+        go(SidebarSection.albums);
         resetAlbumsNav();
       },
     },

@@ -118,6 +118,35 @@ fn dart_int_try_parse(s: &str) -> Option<i64> {
     i64::try_from(if neg { -mag } else { mag }).ok()
 }
 
+/// Returns `true` when the log header declares `#TZ/UNKNOWN` (e.g. Rockbox
+/// writing local wall-clock time as if it were UTC).
+pub fn log_has_unknown_tz(contents: &str) -> bool {
+    for raw in contents.split('\n') {
+        let line = raw.replace('\r', "");
+        if !line.starts_with('#') {
+            break;
+        }
+        if dart_trim(&line).eq_ignore_ascii_case("#TZ/UNKNOWN") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Converts a `#TZ/UNKNOWN` local wall-clock epoch timestamp into true UTC
+/// seconds using the host's local timezone offset at that date/time.
+pub fn local_epoch_to_utc(ts: i64) -> i64 {
+    use chrono::{DateTime, Local, TimeZone};
+    let Some(naive) = DateTime::from_timestamp(ts, 0).map(|dt| dt.naive_utc()) else {
+        return ts;
+    };
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|dt| dt.timestamp())
+        .unwrap_or(ts)
+}
+
 /// Parses log `contents`, skipping headers (`#...`), non-`L` rows and rows
 /// that are malformed (DAPs truncate lines when the battery dies mid-write).
 pub fn parse_scrobbler_log(contents: &str) -> Vec<ScrobblerLogEntry> {

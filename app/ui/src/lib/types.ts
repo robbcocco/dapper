@@ -338,7 +338,7 @@ export interface PlayerPosition {
 
 export interface PlayerState {
   currentSong: Song | null;
-  queue: Song[];
+  queueLen: number;
   currentIndex: number;
   isPlaying: boolean;
   isBuffering: boolean;
@@ -371,13 +371,24 @@ export interface FileDuplicate {
   folderPath: string;
   filenames: string[];
   correctFilename: string | null;
+  deletableFilenames: string[];
 }
 
 /** Port of device_prune.dart `PruneResult`. */
 export interface PruneResult {
   songsRemoved: number;
   bytesFreed: number;
+  skippedUnknownFolders: number;
   errors: string[];
+}
+
+/** Dry-run preview before confirming a prune. */
+export interface PrunePreview {
+  totalSongs: number;
+  songsToRemove: number;
+  bytesToFree: number;
+  skippedUnknownFolders: number;
+  highRemovalRatio: boolean;
 }
 
 /** Port of device_tag_sanitize.dart `TagSanitizeResult`. */
@@ -441,6 +452,7 @@ export interface ScrobbleImportResult {
 export interface ServersState {
   servers: NavidromeServer[];
   selectedId: string | null;
+  sessionError: string | null;
 }
 
 export interface ServerChanged {

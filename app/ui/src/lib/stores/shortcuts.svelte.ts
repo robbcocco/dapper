@@ -20,11 +20,20 @@ export const shortcuts = {
 
 const isMac = navigator.platform.toUpperCase().includes('MAC');
 
-function isTextInput(el: Element | null): boolean {
+function isInteractiveElement(el: Element | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
-  if (el.isContentEditable || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return true;
-  if (!(el instanceof HTMLInputElement)) return false;
-  return !['button', 'checkbox', 'radio', 'range', 'submit', 'reset', 'color', 'file'].includes(el.type);
+  if (
+    el.isContentEditable ||
+    el instanceof HTMLTextAreaElement ||
+    el instanceof HTMLSelectElement ||
+    el instanceof HTMLInputElement ||
+    el instanceof HTMLButtonElement ||
+    el instanceof HTMLAnchorElement
+  ) {
+    return true;
+  }
+  const role = el.getAttribute('role');
+  return role === 'slider' || role === 'switch' || role === 'checkbox' || role === 'radio' || role === 'textbox' || role === 'button';
 }
 
 export function handleShortcut(e: KeyboardEvent): void {
@@ -41,7 +50,7 @@ export function handleShortcut(e: KeyboardEvent): void {
     if (shortcuts.clearSearch()) e.preventDefault();
     return;
   }
-  if (isTextInput(document.activeElement)) return;
+  if (isInteractiveElement(document.activeElement)) return;
   const action = e.key === ' ' ? shortcuts.playPause : e.key === 'ArrowRight' ? shortcuts.next : e.key === 'ArrowLeft' ? shortcuts.previous : null;
   if (!action) return;
   e.preventDefault();

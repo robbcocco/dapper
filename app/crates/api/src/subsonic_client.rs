@@ -152,28 +152,11 @@ impl SubsonicClient {
         } else {
             serde_json::from_slice(&body).ok()
         };
-        let envelope = decoded
-            .as_ref()
-            .and_then(|d| d.get("subsonic-response"))
-            .filter(|e| e.is_object());
-
-        if let Some(env) = envelope
-            && env.get("status").and_then(Value::as_str) == Some("failed")
-        {
-            let error = env.get("error");
-            let code = error
-                .and_then(|e| e.get("code"))
-                .and_then(Value::as_i64)
-                .unwrap_or(0) as i32;
-            if code == 40 || code == 41 {
-                return Err(AppError::Auth);
-            }
-            let message = error
-                .and_then(|e| e.get("message"))
-                .and_then(Value::as_str)
-                .unwrap_or("Unknown error")
-                .to_string();
-            return Err(AppError::Subsonic { message, code });
+        if let Some(err) = decoded.as_ref().and_then(classify_json_error) {
+            return Err(err);
+        }
+        if matches!(status, 502..=504) {
+            return Err(AppError::Network(format!("Server error ({status})")));
         }
         if status >= 400 {
             return Err(AppError::Subsonic {
@@ -202,6 +185,67 @@ pub(crate) fn malformed() -> AppError {
         message: "Malformed response from server".into(),
         code: 0,
     }
+}
+
+pub(crate) fn classify_json_error(decoded: &Value) -> Option<AppError> {
+    let env = decoded.get("subsonic-response").filter(|e| e.is_object())?;
+    if env.get("status").and_then(Value::as_str) != Some("failed") {
+        return None;
+    }
+    let error = env.get("error");
+    let code = error
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0) as i32;
+    if code == 40 || code == 41 {
+        return Some(AppError::Auth);
+    }
+    let message = error
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("Unknown error")
+        .to_string();
+    Some(AppError::Subsonic { message, code })
+}
+
+/// Classifies a JSON or XML Subsonic error envelope (e.g. HTTP 200 error
+/// responses from `/rest/download` or `/rest/stream`).
+pub(crate) fn classify_subsonic_error(body: &[u8]) -> Option<AppError> {
+    if let Ok(v) = serde_json::from_slice::<Value>(body) {
+        return classify_json_error(&v);
+    }
+    let text = std::str::from_utf8(body).ok()?;
+    if !text.contains("subsonic-response")
+        || !(text.contains("status=\"failed\"") || text.contains("status='failed'"))
+    {
+        return None;
+    }
+    let err_tag = text.find("<error").map(|i| &text[i..])?;
+    let end = err_tag.find('>').unwrap_or(err_tag.len());
+    let attrs = &err_tag[..end];
+    let code = xml_attr(attrs, "code")
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(0);
+    if code == 40 || code == 41 {
+        return Some(AppError::Auth);
+    }
+    let message = xml_attr(attrs, "message")
+        .unwrap_or("Unknown error")
+        .to_string();
+    Some(AppError::Subsonic { message, code })
+}
+
+fn xml_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    for quote in ['"', '\''] {
+        let needle = format!("{name}={quote}");
+        if let Some(start) = tag.find(&needle) {
+            let rest = &tag[start + needle.len()..];
+            if let Some(end) = rest.find(quote) {
+                return Some(&rest[..end]);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

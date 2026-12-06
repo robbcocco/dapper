@@ -53,7 +53,16 @@ pub fn sanitize_device_tags_blocking(settings: &DeviceSettings, mut on_progress:
     let mut files = Vec::new();
     walk_flacs(root, &mut files);
 
-    let mut cache = CleanCache::load(root);
+    let opts = FlacCleanOptions::new(settings.auto_clean_metadata, settings.auto_shrink_cover_art);
+    let opts_sig = format!(
+        "s={}:p={}:e={}:q={}",
+        u8::from(opts.sanitize_tags),
+        u8::from(opts.shrink_picture),
+        opts.max_edge,
+        opts.quality,
+    );
+    // Legacy caches created before option tracking assumed both sanitize + shrink were enabled.
+    let mut cache = CleanCache::load_for_options(root, &opts_sig, opts.sanitize_tags && opts.shrink_picture);
     let pending: Vec<PathBuf> = files
         .iter()
         .filter(|f| {
@@ -70,7 +79,6 @@ pub fn sanitize_device_tags_blocking(settings: &DeviceSettings, mut on_progress:
     let suffix = if skipped > 0 { format!(" ({skipped} cached)") } else { String::new() };
     on_progress(Progress::new(format!("{} files to process{suffix}…", pending.len()), 0, Some(total)));
 
-    let opts = FlacCleanOptions::new(settings.auto_clean_metadata, settings.auto_shrink_cover_art);
     let cursor = AtomicUsize::new(0);
     let (tx, rx) = mpsc::channel::<(usize, io::Result<(FlacCleanOutcome, u64, i64)>)>();
     std::thread::scope(|s| {
@@ -175,6 +183,12 @@ mod tests {
 
         let r2 = sanitize_device_tags_blocking(&settings, |_| {});
         assert_eq!((r2.files_scanned, r2.files_skipped), (2, 2));
+
+        // Enabling a previously disabled option invalidates cached entries.
+        let mut reduced = settings.clone();
+        reduced.auto_shrink_cover_art = false;
+        let r3 = sanitize_device_tags_blocking(&reduced, |_| {});
+        assert_eq!((r3.files_scanned, r3.files_skipped), (2, 0));
     }
 
     #[test]

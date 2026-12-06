@@ -76,9 +76,10 @@ export const playerSeek = (positionMs: number) => invoke<void>('player_seek', { 
 export const playerSetVolume = (volume: number) => invoke<void>('player_set_volume', { volume });
 export const playerToggleShuffle = () => invoke<void>('player_toggle_shuffle');
 export const playerCycleRepeat = () => invoke<void>('player_cycle_repeat');
-/** Current player state + position, for initial render before the first `player-state` event. */
+export const playerJump = (index: number) => invoke<void>('player_jump', { index });
+/** Current player state + queue + position, for initial render before the first events. */
 export const playerState = () =>
-  invoke<{ state: T.PlayerState; position: T.PlayerPosition }>('player_state');
+  invoke<{ state: T.PlayerState; queue: T.Song[]; position: T.PlayerPosition }>('player_state');
 
 // ---- devices ----
 export const devicesList = () => invoke<T.ConnectedDevice[]>('devices_list');
@@ -88,6 +89,8 @@ export const deviceSettingsGet = (devicePath: string) =>
 export const deviceSettingsSave = (settings: T.DeviceSettings) =>
   invoke<void>('device_settings_save', { settings });
 export const deviceSettingsAll = () => invoke<T.DeviceSettings[]>('device_settings_all');
+export const devicePrunePreview = (devicePath: string) =>
+  invoke<T.PrunePreview>('device_prune_preview', { devicePath });
 export const deviceScan = (
   devicePath: string,
   prune: boolean,
@@ -95,6 +98,7 @@ export const deviceScan = (
   onProgress: (p: T.ScanProgress) => void,
 ) =>
   invoke<T.ScanReport>('device_scan', { devicePath, prune, cleanTags, onProgress: channel(onProgress) });
+export const deviceScanCancel = () => invoke<void>('device_scan_cancel');
 export const deviceAlbumSync = (devicePath: string) =>
   invoke<Record<string, T.AlbumSyncStatus>>('device_album_sync', { devicePath });
 export const deviceArtistSync = (devicePath: string) =>
@@ -115,6 +119,8 @@ export const openFullDiskAccessSettings = () => invoke<void>('open_full_disk_acc
 // ---- transfer ----
 export const transferEnqueueSongs = (devicePath: string, songs: T.Song[]) =>
   invoke<void>('transfer_enqueue_songs', { devicePath, songs });
+export const transferEnqueueSongIds = (devicePath: string, songIds: string[]) =>
+  invoke<void>('transfer_enqueue_song_ids', { devicePath, songIds });
 export const transferEnqueueAlbum = (devicePath: string, albumId: string) =>
   invoke<void>('transfer_enqueue_album', { devicePath, albumId });
 export const transferEnqueueArtist = (devicePath: string, artistId: string) =>
@@ -199,6 +205,7 @@ export const onServerChanged = sub<T.ServerChanged>('server-changed');
 export const onLibrarySync = sub<T.SyncProgress>('library-sync');
 export const onLibraryChanged = sub<Record<string, never>>('library-changed');
 export const onPlayerState = sub<T.PlayerState>('player-state');
+export const onPlayerQueue = sub<T.Song[]>('player-queue');
 export const onPlayerPosition = sub<T.PlayerPosition>('player-position');
 export const onDevices = sub<T.ConnectedDevice[]>('devices');
 export const onScrobbleImport = sub<T.ScrobbleImportResult>('scrobble-import');

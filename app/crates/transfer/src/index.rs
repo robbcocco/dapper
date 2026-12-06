@@ -120,10 +120,49 @@ impl TaskIndex {
         })
     }
 
+    #[cfg(test)]
     pub fn remove(&mut self, id: &str) -> Option<TransferTask> {
         let entry = self.tasks.shift_remove(id)?;
         self.unindex(&entry.task, entry.seq);
         Some(entry.task)
+    }
+
+    /// Keeps tasks satisfying `keep` in a single O(n) pass, rebuilding
+    /// secondary indexes cleanly. Returns `true` if any task was removed.
+    pub fn retain(&mut self, mut keep: impl FnMut(&TransferTask) -> bool) -> bool {
+        let before = self.tasks.len();
+        self.tasks.retain(|_, e| keep(&e.task));
+        if self.tasks.len() == before {
+            return false;
+        }
+        self.ready.clear();
+        self.by_status.clear();
+        self.groups.clear();
+        for entry in self.tasks.values() {
+            let t = &entry.task;
+            let seq = entry.seq;
+            if is_ready(t) {
+                self.ready
+                    .entry(t.device_path.clone())
+                    .or_default()
+                    .insert(seq, t.id.clone());
+            }
+            self.by_status
+                .entry(t.status)
+                .or_default()
+                .insert(t.id.clone());
+            if let Some(g) = &t.zip_group_id {
+                self.groups.entry(g.clone()).or_default().push(t.id.clone());
+            }
+        }
+        true
+    }
+
+    pub fn clear(&mut self) {
+        self.tasks.clear();
+        self.ready.clear();
+        self.by_status.clear();
+        self.groups.clear();
     }
 
     pub fn ids_with_status(&self, s: TransferStatus) -> Vec<String> {

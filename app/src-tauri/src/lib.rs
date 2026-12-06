@@ -123,7 +123,22 @@ fn forward_events(app: &AppHandle) {
     let state = app.state::<AppState>();
     let player = state.player.subscribe();
     let durations = player.clone();
+    let mut queue_rx = player.clone();
     events::forward(app, events::PLAYER_STATE, player, |s| events::PlayerState::from(s));
+    let queue_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut last: Option<Arc<[dapper_domain::Song]>> = None;
+        loop {
+            let queue = queue_rx.borrow_and_update().queue.clone();
+            if !last.as_ref().is_some_and(|prev| Arc::ptr_eq(prev, &queue)) {
+                events::emit(&queue_app, events::PLAYER_QUEUE, queue.clone());
+                last = Some(queue);
+            }
+            if queue_rx.changed().await.is_err() {
+                break;
+            }
+        }
+    });
     events::forward(app, events::PLAYER_POSITION, state.player.subscribe_position(), move |p| {
         events::PlayerPosition {
             position_ms: events::millis(*p),

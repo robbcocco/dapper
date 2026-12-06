@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dapper_api::{LidarrClient, MusicBrainzClient};
 use dapper_audio::Player;
@@ -79,8 +80,12 @@ pub struct AppState {
     pub servers: ServerRepository,
     pub lidarr_repo: LidarrRepository,
     pub session: Arc<SessionSlot>,
+    /// Last error from `reload_session` (e.g. startup failure before UI listens).
+    session_error: RwLock<Option<String>>,
     /// Serialises session swaps so concurrent selections apply in order.
     session_swap: tokio::sync::Mutex<()>,
+    /// Serialises Lidarr client reloads.
+    lidarr_swap: tokio::sync::Mutex<()>,
     pub sync: watch::Sender<SyncStatus>,
     pub player: Player,
     pub transfer: Arc<TransferService>,
@@ -95,6 +100,8 @@ pub struct AppState {
     scrobble_imported: Mutex<HashSet<String>>,
     /// The running library sync, cancelled before the session is replaced.
     sync_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    /// Cancellation flag for the active device scan, if any.
+    scan_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl AppState {
@@ -121,10 +128,15 @@ impl AppState {
         let drives = DriveDetector::new()
             .inspect_err(|e| tracing::warn!(error = %e, "drive detection unavailable"))
             .ok();
+        let transfer_http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .read_timeout(std::time::Duration::from_secs(60))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         let transfer = Arc::new(TransferService::new(TransferDeps {
             support_dir: support_dir.to_path_buf(),
             store: store.clone(),
-            http: reqwest::Client::new(),
+            http: transfer_http,
         }));
         Ok(Self {
             app: app.clone(),
@@ -134,7 +146,9 @@ impl AppState {
             store,
             creds,
             session,
+            session_error: RwLock::new(None),
             session_swap: tokio::sync::Mutex::new(()),
+            lidarr_swap: tokio::sync::Mutex::new(()),
             sync: watch::Sender::new(SyncStatus::default()),
             player,
             transfer,
@@ -146,6 +160,7 @@ impl AppState {
             devices: Mutex::new(Vec::new()),
             scrobble_imported: Mutex::new(HashSet::new()),
             sync_task: Mutex::new(None),
+            scan_cancel: Mutex::new(None),
         })
     }
 
@@ -155,6 +170,31 @@ impl AppState {
 
     pub fn session(&self) -> Result<Arc<Session>> {
         self.session.require()
+    }
+
+    pub fn session_error(&self) -> Option<String> {
+        self.session_error.read().clone()
+    }
+
+    pub fn begin_device_scan(&self) -> Arc<AtomicBool> {
+        let next = Arc::new(AtomicBool::new(false));
+        if let Some(prev) = self.scan_cancel.lock().replace(next.clone()) {
+            prev.store(true, Ordering::Relaxed);
+        }
+        next
+    }
+
+    pub fn finish_device_scan(&self, flag: &Arc<AtomicBool>) {
+        let mut slot = self.scan_cancel.lock();
+        if slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, flag)) {
+            *slot = None;
+        }
+    }
+
+    pub fn cancel_device_scan(&self) {
+        if let Some(flag) = self.scan_cancel.lock().as_ref() {
+            flag.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn lidarr(&self) -> Result<Arc<LidarrClient>> {
@@ -180,8 +220,12 @@ impl AppState {
         })
         .await;
         let session = match opened {
-            Ok(s) => s.map(Arc::new),
+            Ok(s) => {
+                *self.session_error.write() = None;
+                s.map(Arc::new)
+            }
             Err(e) => {
+                *self.session_error.write() = Some(format!("Could not open the server: {e}"));
                 self.session.replace(None);
                 self.transfer.set_api(None);
                 events::server_changed(&self.app, None);
@@ -190,6 +234,11 @@ impl AppState {
         };
         let previous = self.session.selected_id();
         let next = session.as_ref().map(|s| s.server.id.clone());
+        if previous.is_some() && previous != next {
+            // Queued tasks carry the previous server's song IDs: pause so the
+            // new server doesn't download wrong/missing IDs automatically.
+            self.transfer.pause(None);
+        }
         self.session.replace(session.clone());
         self.transfer.set_api(session.as_ref().map(|s| s.api.clone()));
         if previous != next {
@@ -211,14 +260,25 @@ impl AppState {
     }
 
     pub async fn reload_lidarr(&self) -> Result<()> {
+        let _swap = self.lidarr_swap.lock().await;
         let repo = self.lidarr_repo.clone();
-        let creds = blocking(move || repo.credentials()).await?;
-        let client = creds
-            .map(|c| LidarrClient::new(&c.url, &c.api_key).map(Arc::new))
-            .transpose()?;
-        *self.lidarr.write() = client;
-        events::lidarr_changed(&self.app);
-        Ok(())
+        let res = blocking(move || repo.credentials()).await.and_then(|creds| {
+            creds
+                .map(|c| LidarrClient::new(&c.url, &c.api_key).map(Arc::new))
+                .transpose()
+        });
+        match res {
+            Ok(client) => {
+                *self.lidarr.write() = client;
+                events::lidarr_changed(&self.app);
+                Ok(())
+            }
+            Err(e) => {
+                *self.lidarr.write() = None;
+                events::lidarr_changed(&self.app);
+                Err(e)
+            }
+        }
     }
 
     /// Starts a background library sync unless one is already running for
@@ -245,8 +305,7 @@ impl AppState {
         let app = self.app.clone();
         let task = tauri::async_runtime::spawn(async move {
             let state = app.state::<AppState>();
-            let server_id = session.server.id.clone();
-            let is_current = || state.session.selected_id().as_deref() == Some(server_id.as_str());
+            let is_current = || state.session.get().is_some_and(|cur| Arc::ptr_eq(&cur, &session));
             let result = session
                 .library
                 .sync(force, |p| {
@@ -286,7 +345,9 @@ impl AppState {
                 events::library_changed(&app);
             }
         });
-        *self.sync_task.lock() = Some(task);
+        if let Some(prev) = self.sync_task.lock().replace(task) {
+            prev.abort();
+        }
     }
 
     /// Stops the background sync and waits until it has unwound, so a new
@@ -300,10 +361,23 @@ impl AppState {
         }
     }
 
-    /// Drive-list change: forgets departed devices and imports the scrobbler
-    /// log of each newly seen one (once per path per app session).
+    /// Drive-list change: pauses transfers targeting detached devices, forgets
+    /// departed devices and imports the scrobbler log of each newly seen one
+    /// (once per path per app session).
     pub fn on_devices_changed(&self, devices: &[ConnectedDevice]) {
-        *self.devices.lock() = devices.to_vec();
+        let departed: Vec<String> = {
+            let mut prev = self.devices.lock();
+            let gone = prev
+                .iter()
+                .filter(|d| !devices.iter().any(|cur| cur.path == d.path))
+                .map(|d| d.path.clone())
+                .collect();
+            *prev = devices.to_vec();
+            gone
+        };
+        for path in departed {
+            self.transfer.pause(Some(&path));
+        }
         let fresh: Vec<String> = {
             let mut seen = self.scrobble_imported.lock();
             seen.retain(|p| devices.iter().any(|d| &d.path == p));
@@ -332,7 +406,9 @@ impl AppState {
     /// Drops the server session, Lidarr client and per-session memory (app reset).
     pub async fn clear_session(&self) {
         let _swap = self.session_swap.lock().await;
+        let _lidarr_swap = self.lidarr_swap.lock().await;
         self.cancel_sync().await;
+        *self.session_error.write() = None;
         self.session.replace(None);
         self.transfer.set_api(None);
         self.player.stop();

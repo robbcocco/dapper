@@ -13,7 +13,10 @@ use serde::Serialize;
 
 use crate::manifest::read_manifest;
 use crate::scan::blocking;
-use crate::scrobbler_log::{ScrobblerLogEntry, find_scrobbler_log, parse_scrobbler_log, read_scrobbler_log, rewrite_scrobbler_log};
+use crate::scrobbler_log::{
+    ScrobblerLogEntry, find_scrobbler_log, local_epoch_to_utc, log_has_unknown_tz, parse_scrobbler_log,
+    read_scrobbler_log, rewrite_scrobbler_log,
+};
 
 /// Max concurrent scrobble submissions.
 pub const SCROBBLE_SUBMIT_CONCURRENCY: usize = 5;
@@ -63,7 +66,15 @@ pub async fn import_scrobbles(device_path: &str, settings: &DeviceSettings, sink
     });
     let Some((log, contents)) = loaded else { return result };
 
-    let entries = parse_scrobbler_log(&contents);
+    let unknown_tz = log_has_unknown_tz(&contents);
+    let mut entries = parse_scrobbler_log(&contents);
+    if unknown_tz {
+        // Deliberate deviation from Dart: Rockbox writes local wall-clock time
+        // with `#TZ/UNKNOWN`, so shift it to UTC using the host timezone.
+        for e in &mut entries {
+            e.timestamp = local_epoch_to_utc(e.timestamp);
+        }
+    }
     if entries.is_empty() {
         // Header-only / all-skipped logs would otherwise be rescanned on every plug.
         rewrite(&log, &contents, &[]);

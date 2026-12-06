@@ -105,6 +105,11 @@ impl Player {
         self.send(Command::SetQueue(songs, start));
     }
 
+    /// Jumps to `index` in the current queue without replacing it or dropping shuffle.
+    pub fn jump(&self, index: usize) {
+        self.send(Command::Jump(index));
+    }
+
     /// Plays one song as a single-item queue. Resets shuffle.
     pub fn play_song(&self, song: Song) {
         self.send(Command::PlaySong(Box::new(song)));

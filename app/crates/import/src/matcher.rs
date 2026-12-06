@@ -55,12 +55,37 @@ impl SongMatcher {
 
     /// Searches the library for `track`; search errors yield an empty match so
     /// the track is flagged for manual resolution instead of aborting.
+    ///
+    /// Deliberate deviation from Dart: if the raw query returns no hits (e.g.
+    /// `(feat. X)` / `- Remastered 2011` breaking Subsonic's AND search),
+    /// retries with the normalised query and then the normalised title alone.
     pub async fn match_track(&self, track: &SpotifyTrack) -> TrackMatch {
-        let hits = self
+        let raw = build_query(track);
+        let mut hits = self
             .search
-            .search_songs(&build_query(track), SEARCH_COUNT)
+            .search_songs(&raw, SEARCH_COUNT)
             .await
             .unwrap_or_default();
+        if hits.is_empty() {
+            let norm = build_normalized_query(track);
+            if !norm.is_empty() && norm != raw {
+                hits = self
+                    .search
+                    .search_songs(&norm, SEARCH_COUNT)
+                    .await
+                    .unwrap_or_default();
+            }
+            if hits.is_empty() {
+                let title_only = normalize(&track.title);
+                if !title_only.is_empty() && title_only != norm && title_only != raw {
+                    hits = self
+                        .search
+                        .search_songs(&title_only, SEARCH_COUNT)
+                        .await
+                        .unwrap_or_default();
+                }
+            }
+        }
         rank(track, hits)
     }
 }
@@ -85,6 +110,15 @@ pub fn rank(track: &SpotifyTrack, hits: Vec<Song>) -> TrackMatch {
 pub fn build_query(t: &SpotifyTrack) -> String {
     let primary = ARTIST_SPLIT.split(&t.artist).next().unwrap_or("").trim();
     format!("{} {}", t.title, primary).trim().to_owned()
+}
+
+/// Noise-stripped query (`normalize(title)` + `normalize(primary artist)`) for
+/// Subsonic `search3`, which ANDs every word.
+pub fn build_normalized_query(t: &SpotifyTrack) -> String {
+    let primary = ARTIST_SPLIT.split(&t.artist).next().unwrap_or("").trim();
+    format!("{} {}", normalize(&t.title), normalize(primary))
+        .trim()
+        .to_owned()
 }
 
 pub fn score(t: &SpotifyTrack, s: &Song) -> f64 {
