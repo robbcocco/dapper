@@ -8,10 +8,12 @@
   import Button from '../../widgets/Button.svelte';
   import CoverArt from '../../widgets/CoverArt.svelte';
   import ErrorRetry from '../../widgets/ErrorRetry.svelte';
+  import Icon from '../../widgets/Icon.svelte';
   import IconButton from '../../widgets/IconButton.svelte';
   import Spinner from '../../widgets/Spinner.svelte';
   import SyncDot from '../../widgets/SyncDot.svelte';
   import VirtualList from '../../widgets/VirtualList.svelte';
+  import { session } from '../../lib/stores/session.svelte';
   import { toSafeFilename } from '../../widgets/device/preview';
   import SongRow from '../../widgets/library/SongRow.svelte';
   import SongSyncDot from '../../widgets/library/SongSyncDot.svelte';
@@ -88,6 +90,10 @@
     if (path === null) return;
     void attempt(api.transferEnqueuePlaylist(path, p.id), 'Could not queue playlist');
   }
+
+  const ambientUrl = $derived(
+    playlist?.coverArtId && session.serverId ? api.coverUrl(session.serverId, playlist.coverArtId, 160) : null,
+  );
 </script>
 
 {#if playlist}
@@ -95,40 +101,54 @@
   <div class="detail">
     <VirtualList count={songs.length} rowHeight={48}>
       {#snippet header()}
-        <div class="header">
-          <span class="back">
-            <IconButton label="Back" icon="chevron_left" size={18} color="var(--color-text-secondary)" onclick={() => (selectionNav.selectedPlaylistId = null)} />
-          </span>
-          <CoverArt coverArtId={p.coverArtId} size={240} display="120px" radius={8} />
-          <div class="info">
-            <h1>{p.name}</h1>
-            <div class="meta">{p.songCount} songs · {fmtDuration(p.duration)}</div>
-            {#if onDevice}
-              <div class="on-device"><SyncDot state="full" /> Playlist on device</div>
-            {/if}
-            <div class="actions">
-              {#if songs.length > 0}
-                <Button small icon="play" onclick={() => playSongs(songs, 0)}>Play</Button>
+        <div class="hero-wrap">
+          {#if ambientUrl}
+            <div class="ambient" style:background-image="url('{ambientUrl}')"></div>
+          {/if}
+          <div class="crumb" data-tauri-drag-region>
+            <button
+              type="button"
+              class="back-pill"
+              aria-label="Back"
+              onclick={() => (selectionNav.selectedPlaylistId = null)}
+            >
+              <Icon name="chevron_left" size={14} />
+              <span>Playlists</span>
+            </button>
+          </div>
+          <div class="header">
+            <div class="cover-shadow">
+              <CoverArt coverArtId={p.coverArtId} size={320} display="152px" radius={12} />
+            </div>
+            <div class="info">
+              <h1>{p.name}</h1>
+              <div class="meta">{p.songCount} songs · {fmtDuration(p.duration)}</div>
+              {#if onDevice}
+                <div class="on-device"><SyncDot state="full" /> Playlist on device</div>
               {/if}
-              <Button
-                small
-                variant="primary"
-                icon={onDevice ? 'sync' : 'download'}
-                disabled={songs.length === 0 || devices.list.length === 0}
-                onclick={() => void sync(p)}
-              >
-                {devices.list.length === 0 ? 'No device connected' : onDevice ? 'Re-sync' : 'Sync Playlist'}
-              </Button>
-              <IconButton
-                label="Add songs to playlist"
-                icon="playlist_add"
-                size={20}
-                color="var(--color-text-secondary)"
-                onclick={() => showAddToPlaylistDialog(ids)}
-              />
+              <div class="actions">
+                {#if songs.length > 0}
+                  <Button variant="primary" icon="play" onclick={() => playSongs(songs, 0)}>Play</Button>
+                {/if}
+                <Button
+                  icon={onDevice ? 'sync' : 'download'}
+                  disabled={songs.length === 0 || devices.list.length === 0}
+                  onclick={() => void sync(p)}
+                >
+                  {devices.list.length === 0 ? 'No device connected' : onDevice ? 'Re-sync' : 'Sync Playlist'}
+                </Button>
+                <IconButton
+                  label="Add songs to playlist"
+                  icon="playlist_add"
+                  size={18}
+                  color="var(--color-text-secondary)"
+                  onclick={() => showAddToPlaylistDialog(ids)}
+                />
+              </div>
             </div>
           </div>
         </div>
+        <div class="list-gap"></div>
       {/snippet}
       {#snippet row(i)}
         {@const song = songs[i]!}
@@ -160,53 +180,102 @@
     position: relative;
     height: 100%;
   }
+  .hero-wrap {
+    position: relative;
+    padding: 16px 28px 24px;
+    border-bottom: 1px solid var(--color-border-subtle);
+    overflow: hidden;
+  }
+  .ambient {
+    position: absolute;
+    inset: -40px -20px -20px;
+    background-size: cover;
+    background-position: center;
+    filter: blur(56px) saturate(1.5);
+    opacity: 0.22;
+    transform: scale(1.15);
+    pointer-events: none;
+  }
+  .crumb {
+    position: relative;
+    display: flex;
+    align-items: center;
+    margin-bottom: 16px;
+  }
+  .back-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 10px 0 6px;
+    border-radius: 7px;
+    border: 1px solid var(--color-border-subtle);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--color-text-primary);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background var(--dur-fast) ease;
+  }
+  .back-pill:hover {
+    background: rgba(255, 255, 255, 0.12);
+  }
   .header {
+    position: relative;
     display: flex;
     align-items: flex-end;
-    gap: 20px;
-    padding: 24px;
+    gap: 24px;
   }
-  .back {
-    margin-right: -12px;
-    align-self: flex-end;
+  .cover-shadow {
+    flex: none;
+    border-radius: 12px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
   }
   .info {
     flex: 1;
     min-width: 0;
+    padding-bottom: 2px;
   }
   h1 {
     margin: 0;
-    font-size: 22px;
+    font-size: 26px;
     font-weight: 700;
+    letter-spacing: -0.5px;
     color: var(--color-text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .meta {
-    margin-top: 4px;
-    font-size: 12px;
+    margin-top: 5px;
+    font-size: 12.5px;
     color: var(--color-text-secondary);
   }
   .on-device {
     display: flex;
     align-items: center;
-    gap: 4px;
-    margin-top: 4px;
-    font-size: 11px;
-    color: #4caf50;
+    gap: 5px;
+    margin-top: 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--color-success);
   }
   .actions {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-top: 12px;
+    margin-top: 14px;
+  }
+  .list-gap {
+    height: 10px;
   }
   .bar {
     position: absolute;
     left: 0;
     right: 0;
     bottom: var(--scroll-bottom-inset);
+    pointer-events: none;
   }
   .center {
     height: 100%;

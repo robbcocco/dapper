@@ -3,6 +3,7 @@
   import LibraryEmpty from '../../widgets/library/LibraryEmpty.svelte';
   import ErrorRetry from '../../widgets/ErrorRetry.svelte';
   import Icon from '../../widgets/Icon.svelte';
+  import PageHeader from '../../widgets/PageHeader.svelte';
   import Spinner from '../../widgets/Spinner.svelte';
   import VirtualList from '../../widgets/VirtualList.svelte';
   import SelectionActionBar from '../../widgets/library/SelectionActionBar.svelte';
@@ -166,6 +167,7 @@
 </script>
 
 <div class="page">
+  <PageHeader title="Songs" count={list.total != null ? `${list.total.toLocaleString()} songs` : undefined} />
   <div class="cols" role="row">
     {#each columns as c (c.key)}
       <button type="button" class="col {c.cls}" class:active={sort === c.key} onclick={() => setSort(c.key)}>
@@ -216,30 +218,33 @@
     flex: none;
     display: flex;
     align-items: center;
-    padding: 0 16px;
-    border-bottom: 1px solid var(--color-divider);
+    padding: 0 20px;
+    border-bottom: 1px solid var(--color-border-subtle);
+    background: rgba(255, 255, 255, 0.015);
   }
   .col {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 3px;
     min-width: 0;
     padding: 0 12px 0 0;
     border: none;
     background: none;
     font: inherit;
     font-size: 11px;
-    font-weight: 500;
+    font-weight: 600;
     letter-spacing: 0.3px;
     color: var(--color-text-secondary);
     text-align: left;
+    cursor: pointer;
+    transition: color var(--dur-fast) ease;
   }
   button.col:hover,
   .col.active {
     color: var(--color-text-primary);
   }
   .num {
-    width: 40px;
+    width: 36px;
     flex: none;
     justify-content: flex-end;
   }
@@ -284,6 +289,7 @@
     left: 0;
     right: 0;
     bottom: var(--scroll-bottom-inset);
+    pointer-events: none;
   }
   .center {
     height: 100%;

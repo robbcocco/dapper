@@ -4,6 +4,7 @@
   import type { TransferTask } from '../../lib/types';
   import { confirm } from '../../widgets/dialogs';
   import Button from '../../widgets/Button.svelte';
+  import CoverArt from '../../widgets/CoverArt.svelte';
   import EmptyState from '../../widgets/EmptyState.svelte';
   import Icon from '../../widgets/Icon.svelte';
   import IconButton from '../../widgets/IconButton.svelte';
@@ -23,7 +24,7 @@
   const hasFinished = $derived(queue.some(isFinished));
 
   const statusColor = (s: TransferTask['status']): string =>
-    s === 'completed' ? '#4caf50' : s === 'failed' ? '#ff5252' : 'var(--color-text-secondary)';
+    s === 'completed' ? 'var(--color-success)' : s === 'failed' ? 'var(--color-danger)' : 'var(--color-text-secondary)';
 
   async function cancelAll(): Promise<void> {
     const ok = await confirm({
@@ -85,62 +86,68 @@
     {/if}
 
     <div class="list">
-      <VirtualList count={rows.length} rowHeight={56} paddingTop={8}>
+      <VirtualList count={rows.length} rowHeight={68} paddingTop={8}>
         {#snippet row(i)}
           {@const r = rows[i]}
           {#if r?.kind === 'single'}
             {@const t = r.task}
             {@const bytes = transfers.progress[t.id]}
-            <div class="row">
-              <StatusIcon status={t.status} />
-              <div class="text">
-                <div class="name">{t.song.title}</div>
-                {#if t.status === 'inProgress'}
-                  <div class="bar"><ProgressBar value={bytes && bytes[1] > 0 ? bytes[0] / bytes[1] : null} /></div>
-                {:else}
-                  <div class="sub" style:color={statusColor(t.status)}>{statusLabel(t.status, t.errorMessage)}</div>
+            <div class="row-wrap">
+              <div class="row">
+                <CoverArt coverArtId={t.song.coverArtId} size={80} radius={6} display="38px" />
+                <StatusIcon status={t.status} />
+                <div class="text">
+                  <div class="name">{t.song.title}</div>
+                  {#if t.status === 'inProgress'}
+                    <div class="bar"><ProgressBar value={bytes && bytes[1] > 0 ? bytes[0] / bytes[1] : null} height={3} /></div>
+                  {:else}
+                    <div class="sub" style:color={statusColor(t.status)}>{statusLabel(t.status, t.errorMessage)}</div>
+                  {/if}
+                </div>
+                {#if isActive(t)}
+                  <IconButton icon="close" size={14} label="Cancel" color="var(--color-text-secondary)" onclick={() => void api.transferCancel(t.id)} />
+                {:else if t.status === 'failed'}
+                  <IconButton icon="refresh" size={14} label="Retry" color="var(--color-text-secondary)" onclick={() => void api.transferRetry(t.id)} />
                 {/if}
               </div>
-              {#if isActive(t)}
-                <IconButton icon="close" size={14} label="Cancel" color="var(--color-text-secondary)" onclick={() => void api.transferCancel(t.id)} />
-              {:else if t.status === 'failed'}
-                <IconButton icon="refresh" size={14} label="Retry" color="var(--color-text-secondary)" onclick={() => void api.transferRetry(t.id)} />
-              {/if}
             </div>
           {:else if r?.kind === 'group'}
             {@const g = summarizeGroup(r.tasks)}
-            <div class="row">
-              <StatusIcon status={g.status} />
-              <div class="text">
-                <div class="name group">{g.artist} — {g.album}</div>
-                {#if g.status === 'inProgress' || g.status === 'queued'}
-                  <div class="bar"><ProgressBar value={groupProgress(g, transfers.progress)} /></div>
-                  <div class="sub">{g.completed} / {g.total} songs</div>
-                {:else if g.status === 'completed'}
-                  <div class="sub" style:color={statusColor(g.status)}>Done — {g.total} songs</div>
-                {:else}
-                  <div class="sub" style:color={statusColor(g.status)}>
-                    {statusLabel(g.status, g.firstError)} ({g.completed} / {g.total})
-                  </div>
+            <div class="row-wrap">
+              <div class="row">
+                <CoverArt coverArtId={g.leader.song.coverArtId} size={80} radius={6} display="38px" />
+                <StatusIcon status={g.status} />
+                <div class="text">
+                  <div class="name group">{g.artist} — {g.album}</div>
+                  {#if g.status === 'inProgress' || g.status === 'queued'}
+                    <div class="bar"><ProgressBar value={groupProgress(g, transfers.progress)} height={3} /></div>
+                    <div class="sub">{g.completed} / {g.total} songs</div>
+                  {:else if g.status === 'completed'}
+                    <div class="sub" style:color={statusColor(g.status)}>Done — {g.total} songs</div>
+                  {:else}
+                    <div class="sub" style:color={statusColor(g.status)}>
+                      {statusLabel(g.status, g.firstError)} ({g.completed} / {g.total})
+                    </div>
+                  {/if}
+                </div>
+                {#if g.status === 'queued' || g.status === 'inProgress'}
+                  <IconButton
+                    icon="close"
+                    size={14}
+                    label="Cancel album"
+                    color="var(--color-text-secondary)"
+                    onclick={() => void api.transferCancel(g.leader.id)}
+                  />
+                {:else if g.status === 'failed'}
+                  <IconButton
+                    icon="refresh"
+                    size={14}
+                    label="Retry failed songs"
+                    color="var(--color-text-secondary)"
+                    onclick={() => retryGroup(r.tasks)}
+                  />
                 {/if}
               </div>
-              {#if g.status === 'queued' || g.status === 'inProgress'}
-                <IconButton
-                  icon="close"
-                  size={14}
-                  label="Cancel album"
-                  color="var(--color-text-secondary)"
-                  onclick={() => void api.transferCancel(g.leader.id)}
-                />
-              {:else if g.status === 'failed'}
-                <IconButton
-                  icon="refresh"
-                  size={14}
-                  label="Retry failed songs"
-                  color="var(--color-text-secondary)"
-                  onclick={() => retryGroup(r.tasks)}
-                />
-              {/if}
             </div>
           {/if}
         {/snippet}
@@ -196,13 +203,23 @@
     flex: 1;
     min-height: 0;
   }
+  .row-wrap {
+    height: 100%;
+    padding: 4px 24px;
+  }
   .row {
     height: 100%;
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 6px 24px;
-    border-bottom: 0.5px solid var(--color-divider);
+    gap: 12px;
+    padding: 0 14px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.032);
+    border: 1px solid var(--color-border-subtle);
+    transition: background var(--dur-fast) ease;
+  }
+  .row:hover {
+    background: rgba(255, 255, 255, 0.055);
   }
   .text {
     flex: 1;
@@ -212,17 +229,19 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 12px;
-  }
-  .group {
+    font-size: 12.5px;
     font-weight: 500;
   }
+  .group {
+    font-weight: 600;
+  }
   .bar {
-    margin-top: 3px;
+    margin-top: 5px;
   }
   .sub {
-    margin-top: 2px;
-    font-size: 10px;
+    margin-top: 3px;
+    font-size: 11px;
     color: var(--color-text-secondary);
+    font-variant-numeric: tabular-nums;
   }
 </style>

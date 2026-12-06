@@ -2,6 +2,7 @@
   import LibraryEmpty from '../../widgets/library/LibraryEmpty.svelte';
   import ErrorRetry from '../../widgets/ErrorRetry.svelte';
   import Icon from '../../widgets/Icon.svelte';
+  import PageHeader from '../../widgets/PageHeader.svelte';
   import Spinner from '../../widgets/Spinner.svelte';
   import VirtualList from '../../widgets/VirtualList.svelte';
   import { plural } from '../../widgets/library/actions';
@@ -25,18 +26,23 @@
   {#if list.length === 0}
     <LibraryEmpty icon="category" title="No genres on this server." />
   {:else}
-    <VirtualList count={list.length} rowHeight={48} paddingTop={8}>
-      {#snippet row(i: number)}
-        {@const g = list[i]!}
-        <button type="button" class="genre" onclick={() => (libraryNav.genre = g.name)}>
-          <span class="text">
-            <span class="name">{g.name}</span>
-            <span class="sub">{plural(g.albumCount, 'album')} · {plural(g.songCount, 'song')}</span>
-          </span>
-          <Icon name="chevron_right" size={16} />
-        </button>
-      {/snippet}
-    </VirtualList>
+    <div class="page">
+      <PageHeader title="Genres" count="{list.length} genres" />
+      <div class="list">
+        <VirtualList count={list.length} rowHeight={50} paddingTop={8}>
+          {#snippet row(i: number)}
+            {@const g = list[i]!}
+            <button type="button" class="genre" onclick={() => (libraryNav.genre = g.name)}>
+              <span class="text">
+                <span class="name">{g.name}</span>
+                <span class="sub">{plural(g.albumCount, 'album')} · {plural(g.songCount, 'song')}</span>
+              </span>
+              <Icon name="chevron_right" size={15} />
+            </button>
+          {/snippet}
+        </VirtualList>
+      </div>
+    </div>
   {/if}
 {:else if genres.error}
   <ErrorRetry error={genres.error} onRetry={() => genres.retry()} />
@@ -45,36 +51,54 @@
 {/if}
 
 <style>
+  .page {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  .list {
+    flex: 1;
+    min-height: 0;
+  }
   .genre {
     display: flex;
     align-items: center;
-    width: 100%;
-    height: 48px;
-    padding: 0 16px;
+    width: calc(100% - 24px);
+    height: 46px;
+    margin: 2px 12px;
+    padding: 0 14px;
     border: none;
+    border-radius: 8px;
     background: none;
     font: inherit;
     text-align: left;
     color: var(--color-text-secondary);
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) ease,
+      color var(--dur-fast) ease;
   }
   .genre:hover {
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--color-surface-hover);
+    color: var(--color-text-primary);
   }
   .text {
     flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
+    gap: 2px;
   }
   .name {
     font-size: 13px;
+    font-weight: 500;
     color: var(--color-text-primary);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .sub {
-    font-size: 11px;
+    font-size: 11.5px;
   }
   .center {
     height: 100%;

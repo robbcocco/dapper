@@ -1,9 +1,9 @@
 <script lang="ts" module>
-  /** Colours used with SyncDot across album/song views (Colors.* at 0.85 alpha). */
+  /** Colours used with SyncDot across album/song views. */
   export const syncColors = {
-    queued: 'rgba(33, 150, 243, 0.85)',
-    full: 'rgba(76, 175, 80, 0.85)',
-    partial: 'rgba(255, 152, 0, 0.85)',
+    queued: 'var(--color-accent)',
+    full: 'var(--color-success)',
+    partial: 'var(--color-warning)',
     absent: 'transparent',
   } as const;
   export type SyncState = keyof typeof syncColors;

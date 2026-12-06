@@ -1,73 +1,152 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <!-- Master for every app icon size: render to a 1024 px PNG, then run "tauri icon" on it (see CLAUDE.md). -->
   <defs>
-    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#36363a"/>
-      <stop offset="1" stop-color="#18181a"/>
+    <!-- Exact G2-continuous Apple macOS squircle (824x824, r=185.4, smoothing=0.6) -->
+    <path id="squircle" d="M 396.64 100 L 627.36 100 C 747.8 100 783.11 100 822.77 120.21 A 185.4 185.4 0 0 1 903.79 201.23 C 924 240.89 924 276.2 924 396.64 L 924 627.36 C 924 747.8 924 783.11 903.79 822.77 A 185.4 185.4 0 0 1 822.77 903.79 C 783.11 924 747.8 924 627.36 924 L 396.64 924 C 276.2 924 240.89 924 201.23 903.79 A 185.4 185.4 0 0 1 120.21 822.77 C 100 783.11 100 747.8 100 627.36 L 100 396.64 C 100 276.2 100 240.89 120.21 201.23 A 185.4 185.4 0 0 1 201.23 120.21 C 240.89 100 276.2 100 396.64 100 Z"/>
+    <clipPath id="bodyClip">
+      <use href="#squircle"/>
+    </clipPath>
+
+    <!-- Machined natural silver-titanium Hi-Res DAP chassis -->
+    <linearGradient id="titaniumBody" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F0F1F5"/>
+      <stop offset="28%" stop-color="#E1E4EB"/>
+      <stop offset="68%" stop-color="#C9CDD7"/>
+      <stop offset="100%" stop-color="#B6BBC7"/>
     </linearGradient>
-    <linearGradient id="wheel" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#fbfbfd"/>
-      <stop offset="1" stop-color="#d4d4da"/>
+
+    <!-- Satin metallic studio reflection -->
+    <linearGradient id="metalSheen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.42"/>
+      <stop offset="36%" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="68%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#586072" stop-opacity="0.14"/>
     </linearGradient>
-    <linearGradient id="groove" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#000" stop-opacity="0.22"/>
-      <stop offset="1" stop-color="#fff" stop-opacity="0.6"/>
+
+    <!-- Outer metallic chamfer edge -->
+    <linearGradient id="titaniumRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="42%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#586070" stop-opacity="0.45"/>
     </linearGradient>
-    <radialGradient id="button" cx="0.5" cy="0.35" r="0.7">
-      <stop offset="0" stop-color="#5cb0ff"/>
-      <stop offset="0.55" stop-color="#0a84ff"/>
-      <stop offset="1" stop-color="#0060d6"/>
+
+    <!-- CNC diamond-cut chamfer ring recessed into titanium -->
+    <linearGradient id="chamferBevel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6A707E"/>
+      <stop offset="48%" stop-color="#B2B7C4"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+
+    <!-- Contrasting matte obsidian click wheel -->
+    <linearGradient id="darkWheel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#33353D"/>
+      <stop offset="38%" stop-color="#23252B"/>
+      <stop offset="76%" stop-color="#17181D"/>
+      <stop offset="100%" stop-color="#111216"/>
+    </linearGradient>
+
+    <!-- Wheel rim subtle top specular -->
+    <linearGradient id="darkWheelRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.26"/>
+      <stop offset="45%" stop-color="#ffffff" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.52"/>
+    </linearGradient>
+
+    <!-- Machined collar around center button -->
+    <linearGradient id="centerCollar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0A0B0E"/>
+      <stop offset="50%" stop-color="#1A1C22"/>
+      <stop offset="100%" stop-color="#525664"/>
+    </linearGradient>
+
+    <!-- Electric cobalt-blue machined tactile center button -->
+    <linearGradient id="cobaltBtn" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3EA4FF"/>
+      <stop offset="46%" stop-color="#0A84FF"/>
+      <stop offset="100%" stop-color="#0052C2"/>
+    </linearGradient>
+
+    <!-- Broad silky concave dish shading -->
+    <radialGradient id="cobaltDish" cx="0.5" cy="0.88" r="0.85">
+      <stop offset="0%" stop-color="#76C8FF" stop-opacity="0.30"/>
+      <stop offset="54%" stop-color="#0A84FF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#002566" stop-opacity="0.26"/>
     </radialGradient>
-    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#fff" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+
+    <linearGradient id="cobaltRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#BCE4FF" stop-opacity="0.74"/>
+      <stop offset="42%" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#001D4A" stop-opacity="0.55"/>
     </linearGradient>
-    <filter id="iconShadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity="0.35"/>
+
+    <!-- Fine bead-blasted titanium texture -->
+    <filter id="titaniumGrain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="3" seed="3" result="noise"/>
+      <feColorMatrix type="saturate" values="0" in="noise" result="mono"/>
+      <feComponentTransfer in="mono">
+        <feFuncA type="linear" slope="0.042"/>
+      </feComponentTransfer>
     </filter>
-    <filter id="wheelShadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="10" stdDeviation="16" flood-color="#000" flood-opacity="0.5"/>
+
+    <filter id="iconShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.34"/>
+    </filter>
+    <filter id="wheelInset" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#000000" flood-opacity="0.35"/>
+    </filter>
+    <filter id="btnShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="5" stdDeviation="9" flood-color="#000000" flood-opacity="0.45"/>
     </filter>
   </defs>
 
-  <!-- Body: macOS icon grid (824 px squircle on a 1024 canvas). -->
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)" filter="url(#iconShadow)"/>
-  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#fff" stroke-opacity="0.1" stroke-width="3"/>
+  <!-- Titanium squircle chassis -->
+  <use href="#squircle" fill="url(#titaniumBody)" filter="url(#iconShadow)"/>
+  <g clip-path="url(#bodyClip)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#metalSheen)"/>
+    <rect x="100" y="100" width="824" height="824" filter="url(#titaniumGrain)"/>
+  </g>
+  <use href="#squircle" fill="none" stroke="url(#titaniumRim)" stroke-width="4"/>
 
-  <!-- Click wheel. -->
-  <circle cx="512" cy="512" r="314" fill="url(#wheel)" filter="url(#wheelShadow)"/>
-  <circle cx="512" cy="512" r="312" fill="none" stroke="#000" stroke-opacity="0.12" stroke-width="4"/>
+  <!-- Machined diamond-cut beveled pocket -->
+  <circle cx="512" cy="512" r="323" fill="url(#chamferBevel)"/>
+  <circle cx="512" cy="512" r="313" fill="#0C0D11"/>
 
-  <!-- Controls, centred between the button and the rim. -->
-  <g fill="#8e8e96" stroke="#8e8e96" stroke-width="5" stroke-linejoin="round">
-    <!-- menu -->
-    <g transform="translate(512 296)">
-      <rect x="-32" y="-24" width="64" height="10" rx="5"/>
-      <rect x="-32" y="-5" width="64" height="10" rx="5"/>
-      <rect x="-32" y="14" width="64" height="10" rx="5"/>
-    </g>
-    <!-- next -->
-    <g transform="translate(728 512)">
-      <path d="M-32 -20 L-4 0 L-32 20 Z"/>
-      <path d="M-4 -20 L24 0 L-4 20 Z"/>
-      <rect x="25" y="-20" width="7" height="40" rx="2"/>
-    </g>
-    <!-- previous -->
-    <g transform="translate(296 512) scale(-1 1)">
-      <path d="M-32 -20 L-4 0 L-32 20 Z"/>
-      <path d="M-4 -20 L24 0 L-4 20 Z"/>
-      <rect x="25" y="-20" width="7" height="40" rx="2"/>
-    </g>
-    <!-- play / pause -->
-    <g transform="translate(512 728)">
-      <path d="M-30 -20 L-2 0 L-30 20 Z"/>
-      <rect x="8" y="-20" width="8" height="40" rx="2"/>
-      <rect x="23" y="-20" width="8" height="40" rx="2"/>
-    </g>
+  <!-- Contrasting matte obsidian click wheel -->
+  <circle cx="512" cy="512" r="306" fill="url(#darkWheel)" filter="url(#wheelInset)"/>
+
+  <!-- Subtle precision lathe micro-grooves -->
+  <g fill="none" stroke="#ffffff" stroke-opacity="0.036" stroke-width="1.5">
+    <circle cx="512" cy="512" r="286"/>
+    <circle cx="512" cy="512" r="266"/>
+    <circle cx="512" cy="512" r="246"/>
+    <circle cx="512" cy="512" r="226"/>
+    <circle cx="512" cy="512" r="206"/>
+    <circle cx="512" cy="512" r="186"/>
+    <circle cx="512" cy="512" r="166"/>
+    <circle cx="512" cy="512" r="146"/>
+  </g>
+  <circle cx="512" cy="512" r="304.5" fill="none" stroke="url(#darkWheelRim)" stroke-width="3"/>
+
+  <!-- Minimal silver inlaid radial cardinal pips (centered at r=214) -->
+  <g opacity="0.6" fill="#000000">
+    <rect x="506.5" y="284" width="11" height="32" rx="5.5"/>
+    <rect x="506.5" y="712" width="11" height="32" rx="5.5"/>
+    <rect x="282" y="508.5" width="32" height="11" rx="5.5"/>
+    <rect x="710" y="508.5" width="32" height="11" rx="5.5"/>
+  </g>
+  <g fill="#D0D4DF">
+    <rect x="506.5" y="282" width="11" height="32" rx="5.5"/>
+    <rect x="506.5" y="710" width="11" height="32" rx="5.5"/>
+    <rect x="282" y="506.5" width="32" height="11" rx="5.5"/>
+    <rect x="710" y="506.5" width="32" height="11" rx="5.5"/>
   </g>
 
-  <!-- Centre button, sunk into the wheel. -->
-  <circle cx="512" cy="512" r="124" fill="none" stroke="url(#groove)" stroke-width="8"/>
-  <circle cx="512" cy="512" r="114" fill="url(#button)"/>
-  <ellipse cx="512" cy="458" rx="80" ry="44" fill="url(#shine)"/>
+  <!-- Center button machined collar -->
+  <circle cx="512" cy="512" r="130" fill="url(#centerCollar)"/>
+  <circle cx="512" cy="512" r="126" fill="#0A0B0E"/>
+
+  <!-- Electric cobalt-blue center button -->
+  <circle cx="512" cy="512" r="115" fill="url(#cobaltBtn)" filter="url(#btnShadow)"/>
+  <circle cx="512" cy="512" r="115" fill="url(#cobaltDish)"/>
+  <circle cx="512" cy="512" r="113.5" fill="none" stroke="url(#cobaltRim)" stroke-width="3"/>
 </svg>

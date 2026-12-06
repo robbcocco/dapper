@@ -18,7 +18,7 @@
 </script>
 
 <section class="page">
-  <header>
+  <header data-tauri-drag-region>
     <Tabs bind:value={tab} tabs={TABS} />
   </header>
   <div class="body">

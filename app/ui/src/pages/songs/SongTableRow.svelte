@@ -9,7 +9,7 @@
   import { player } from '../../lib/stores/player.svelte';
   import { starred } from '../../lib/stores/starred.svelte';
 
-  /** songs_page.dart `_SongTableRow`; `song` null while its window is loading. */
+  /** Songs table row with hover play, equalizer, rating preview, and unified heart favorite. */
   let {
     song,
     index,
@@ -27,6 +27,7 @@
   } = $props();
 
   const playing = $derived(song !== null && player.state.currentSong?.id === song.id);
+  const activelyPlaying = $derived(playing && player.state.isPlaying);
   const q = $derived(song ? libraryStatus.songQueue(song.id) : null);
   const isStarred = $derived(song !== null && starred.has(song.id));
 </script>
@@ -47,7 +48,14 @@
 >
   {#if song}
     <span class="num">
-      {#if playing}<Icon name="volume" size={13} color="var(--color-accent)" />{:else}{song.track ?? index + 1}{/if}
+      {#if playing}
+        <span class="eq" class:paused={!activelyPlaying} aria-hidden="true">
+          <span></span><span></span><span></span>
+        </span>
+      {:else}
+        <span class="num-val">{song.track ?? index + 1}</span>
+        <span class="play-hover" aria-hidden="true"><Icon name="play" size={11} color="var(--color-text-primary)" /></span>
+      {/if}
     </span>
     <span class="cell title">{song.title}</span>
     <span class="cell sec">{song.artist ?? ''}</span>
@@ -67,13 +75,14 @@
     <button
       type="button"
       class="star"
+      class:liked={isStarred}
       aria-label={isStarred ? 'Unstar' : 'Star'}
       onclick={(e) => {
         e.stopPropagation();
         void starred.toggle(song.id);
       }}
     >
-      <Icon name={isStarred ? 'star' : 'star_border'} size={13} color={isStarred ? '#ffc107' : 'rgba(142,142,147,0.35)'} />
+      <Icon name={isStarred ? 'heart' : 'heart_border'} size={13} color={isStarred ? 'var(--color-favorite)' : 'currentColor'} />
     </button>
   {:else}
     <span class="num"></span>
@@ -86,25 +95,81 @@
     height: 36px;
     display: flex;
     align-items: center;
-    padding: 0 16px;
-    border-bottom: 1px solid #2a2a2a;
+    margin: 0 8px;
+    padding: 0 12px;
+    border-radius: 7px;
     outline: none;
     font-size: 12px;
     color: var(--color-text-secondary);
+    cursor: pointer;
+    transition: background var(--dur-fast) ease;
+  }
+  .row:hover {
+    background: var(--color-surface-hover);
   }
   .playing {
-    background: rgba(10, 132, 255, 0.08);
+    background: rgba(10, 132, 255, 0.11);
   }
-  .selected {
+  .playing:hover {
+    background: rgba(10, 132, 255, 0.15);
+  }
+  .selected,
+  .selected:hover {
     background: var(--color-selection-background);
   }
   .num {
-    width: 40px;
+    width: 36px;
     flex: none;
     display: flex;
+    align-items: center;
     justify-content: flex-end;
     padding-right: 12px;
     font-variant-numeric: tabular-nums;
+  }
+  .play-hover {
+    display: none;
+  }
+  .row:hover .num-val {
+    display: none;
+  }
+  .row:hover .play-hover {
+    display: grid;
+    place-items: center;
+  }
+  .eq {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 11px;
+  }
+  .eq span {
+    width: 2px;
+    background: var(--color-accent);
+    border-radius: 1px;
+    animation: eq-t 0.85s ease-in-out infinite alternate;
+  }
+  .eq span:nth-child(1) {
+    height: 4px;
+  }
+  .eq span:nth-child(2) {
+    height: 10px;
+    animation-delay: 0.25s;
+  }
+  .eq span:nth-child(3) {
+    height: 6px;
+    animation-delay: 0.45s;
+  }
+  .eq.paused span {
+    animation: none;
+    height: 3px;
+  }
+  @keyframes eq-t {
+    0% {
+      height: 3px;
+    }
+    100% {
+      height: 11px;
+    }
   }
   .cell {
     min-width: 0;
@@ -116,10 +181,12 @@
   .title {
     flex: 3;
     font-size: 13px;
+    font-weight: 500;
     color: var(--color-text-primary);
   }
   .playing .title {
     color: var(--color-accent);
+    font-weight: 600;
   }
   .sec {
     flex: 2;
@@ -149,16 +216,29 @@
   }
   .star {
     width: 36px;
+    height: 28px;
     flex: none;
     display: grid;
     place-items: center;
     border: none;
+    border-radius: 6px;
     background: none;
+    color: var(--color-text-tertiary);
+    cursor: pointer;
+    transition:
+      color var(--dur-fast) ease,
+      transform var(--dur-fast) var(--ease-out);
+  }
+  .star:hover {
+    color: var(--color-favorite);
+    transform: scale(1.15);
   }
   .skeleton {
     width: 30%;
     height: 10px;
-    border-radius: 3px;
-    background: rgba(255, 255, 255, 0.06);
+    border-radius: 4px;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0.04) 25%, rgba(255, 255, 255, 0.09) 50%, rgba(255, 255, 255, 0.04) 75%);
+    background-size: 200% 100%;
+    animation: dapper-shimmer 1.6s ease-in-out infinite;
   }
 </style>

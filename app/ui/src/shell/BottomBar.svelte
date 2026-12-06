@@ -5,25 +5,22 @@
 </script>
 
 <div class="bar">
-  <div class="pane" style:flex="3"><NowPlaying /></div>
-  <div class="rule"></div>
-  <div class="pane" style:flex="5"><PlayerControls /></div>
-  <div class="rule"></div>
-  <div class="pane" style:flex="3"><RightPanel /></div>
+  <div class="pane left"><NowPlaying /></div>
+  <div class="pane center"><PlayerControls /></div>
+  <div class="pane right"><RightPanel /></div>
 </div>
 
 <style>
   .bar {
     height: 100%;
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.55fr) minmax(0, 1fr);
+    align-items: center;
+    padding: 0 6px;
+    gap: 8px;
   }
   .pane {
     min-width: 0;
-    flex-basis: 0;
-  }
-  .rule {
-    flex: none;
-    width: 1px;
-    background: var(--color-glass-border);
+    height: 100%;
   }
 </style>

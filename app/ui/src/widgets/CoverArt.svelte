@@ -30,12 +30,21 @@
 
 <style>
   .cover {
+    position: relative;
     flex: none;
     overflow: hidden;
     background: var(--color-surface-variant);
-    color: var(--color-text-secondary);
+    color: var(--color-text-tertiary);
     display: grid;
     place-items: center;
+  }
+  .cover::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+    pointer-events: none;
   }
   img {
     width: 100%;

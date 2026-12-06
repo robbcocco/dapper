@@ -84,26 +84,35 @@
     position: fixed;
     inset: 0;
     z-index: 1000;
-    background: rgba(0, 0, 0, 0.45);
+    background: rgba(0, 0, 0, 0.52);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
     display: grid;
     place-items: center;
+    animation: fade 0.16s ease-out;
   }
   .panel {
     max-width: calc(100vw - 48px);
     max-height: calc(100vh - 48px);
     display: flex;
     flex-direction: column;
-    background: var(--color-surface);
+    background: rgba(30, 30, 35, 0.94);
+    backdrop-filter: blur(28px);
+    -webkit-backdrop-filter: blur(28px);
     border: 1px solid var(--color-glass-border);
     border-radius: var(--dialog-radius);
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+    box-shadow:
+      0 24px 64px rgba(0, 0, 0, 0.6),
+      inset 0 1px 0 var(--color-specular-top);
     padding: 20px 22px 16px;
     outline: none;
+    animation: pop 0.18s var(--ease-out);
   }
   h2 {
     margin: 0 0 12px;
     font-size: 15px;
     font-weight: 600;
+    letter-spacing: -0.2px;
   }
   .body {
     overflow: auto;
@@ -116,5 +125,16 @@
     justify-content: flex-end;
     gap: 8px;
     margin-top: 18px;
+  }
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.97);
+    }
   }
 </style>

@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import LibraryEmpty from '../../widgets/library/LibraryEmpty.svelte';
   import ErrorRetry from '../../widgets/ErrorRetry.svelte';
+  import PageHeader from '../../widgets/PageHeader.svelte';
   import Select from '../../widgets/Select.svelte';
   import Spinner from '../../widgets/Spinner.svelte';
   import AlbumGrid from '../../widgets/library/AlbumGrid.svelte';
@@ -53,14 +54,16 @@
   {#if list.total === 0}
     <LibraryEmpty icon="album" title="No albums" message="Your library has no albums yet." />
   {:else}
-    <AlbumGrid count={list.total} get={(i) => list.get(i)} onRangeChange={(s, e) => void list.ensure(s, e)}>
-      {#snippet header()}
-        <div class="head">
-          <span class="count">{list.total} albums</span>
+    <div class="page">
+      <PageHeader title="Albums" count="{list.total} albums">
+        {#snippet actions()}
           <div class="sort"><Select value={sort} options={sorts} onchange={(v) => (sort = v)} /></div>
-        </div>
-      {/snippet}
-    </AlbumGrid>
+        {/snippet}
+      </PageHeader>
+      <div class="grid">
+        <AlbumGrid count={list.total} get={(i) => list.get(i)} onRangeChange={(s, e) => void list.ensure(s, e)} />
+      </div>
+    </div>
   {/if}
 {:else if list.error}
   <ErrorRetry error={list.error} onRetry={() => list.reset()} />
@@ -69,18 +72,17 @@
 {/if}
 
 <style>
-  .head {
+  .page {
+    height: 100%;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 24px 16px;
+    flex-direction: column;
   }
-  .count {
-    font-size: 12px;
-    color: var(--color-text-secondary);
+  .grid {
+    flex: 1;
+    min-height: 0;
   }
   .sort {
-    width: 160px;
+    width: 156px;
   }
   .center {
     height: 100%;

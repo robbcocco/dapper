@@ -74,75 +74,93 @@
 </script>
 
 <div class="tab">
-  <h3>Transfer</h3>
-  <p class="help">
-    How many songs download from the server in parallel. Downloads are staged locally, then written to the device one
-    at a time for the fastest, least-fragmented transfer.
-  </p>
-  <div class="row">
-    <span class="row-label">Parallel downloads</span>
-    {#if concurrency !== null}
-      <Tabs value={concurrency} tabs={CONCURRENCY} onchange={(v) => void setConcurrency(v)} />
-    {/if}
-  </div>
+  <section class="group">
+    <h3>Transfer</h3>
+    <p class="help">
+      How many songs download from the server in parallel. Downloads are staged locally, then written to the device one
+      at a time for the fastest, least-fragmented transfer.
+    </p>
+    <div class="row">
+      <span class="row-label">Parallel downloads</span>
+      {#if concurrency !== null}
+        <Tabs value={concurrency} tabs={CONCURRENCY} onchange={(v) => void setConcurrency(v)} />
+      {/if}
+    </div>
+  </section>
 
-  <hr />
+  <section class="group">
+    <h3>Cache</h3>
+    <p class="help">Removes leftover temporary transfer files and cached cover art. Your servers, devices, and settings are kept.</p>
+    <div><Button disabled={cleaning} onclick={() => void cleanCache()}>Clean cache</Button></div>
+  </section>
 
-  <h3>Cache</h3>
-  <p class="help">Removes leftover temporary transfer files and cached cover art. Your servers, devices, and settings are kept.</p>
-  <Button disabled={cleaning} onclick={() => void cleanCache()}>Clean cache</Button>
-
-  <hr />
-
-  <h3>Reset</h3>
-  <p class="help">Clears all servers, credentials, device settings, and app data. The app will return to the setup screen.</p>
-  <button type="button" class="reset" onclick={() => void confirmReset()}>Reset all data</button>
+  <section class="group danger">
+    <h3>Reset</h3>
+    <p class="help">Clears all servers, credentials, device settings, and app data. The app will return to the setup screen.</p>
+    <div><button type="button" class="reset" onclick={() => void confirmReset()}>Reset all data</button></div>
+  </section>
 </div>
 
 <style>
   .tab {
+    max-width: 680px;
+    margin: 0 auto;
     padding: 24px 24px var(--scroll-bottom-inset);
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .group {
+    padding: 18px 20px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--color-border-subtle);
+  }
+  .group.danger {
+    border-color: rgba(255, 69, 58, 0.22);
+    background: rgba(255, 69, 58, 0.04);
   }
   h3 {
-    margin: 0 0 4px;
-    font-size: 15px;
+    margin: 0 0 6px;
+    font-size: 14px;
     font-weight: 600;
+    letter-spacing: -0.15px;
   }
   .help {
     margin: 0 0 16px;
-    font-size: 11px;
-    line-height: 1.45;
+    font-size: 12px;
+    line-height: 1.5;
     color: var(--color-text-secondary);
-    max-width: 640px;
   }
   .row {
     display: flex;
     align-items: center;
-    gap: 8px;
-    min-height: 28px;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 30px;
   }
   .row-label {
-    width: 120px;
     font-size: 13px;
-    color: var(--color-text-secondary);
-  }
-  hr {
-    margin: 40px 0 20px;
-    border: none;
-    border-top: 1px solid var(--color-glass-border);
+    color: var(--color-text-primary);
   }
   .reset {
-    height: 34px;
-    padding: 0 16px;
+    height: 32px;
+    padding: 0 14px;
     border-radius: 8px;
-    border: 1px solid #ff5252;
-    background: transparent;
-    color: #ff5252;
+    border: 1px solid rgba(255, 69, 58, 0.45);
+    background: rgba(255, 69, 58, 0.1);
+    color: var(--color-danger);
     font: inherit;
-    font-size: 13px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) ease,
+      border-color var(--dur-fast) ease;
   }
   .reset:hover {
-    background: rgba(255, 82, 82, 0.08);
+    background: rgba(255, 69, 58, 0.2);
+    border-color: var(--color-danger);
   }
   .reset:focus-visible {
     outline: 2px solid var(--color-accent);

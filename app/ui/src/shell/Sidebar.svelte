@@ -16,6 +16,7 @@
   import ExtraIcon from '../widgets/playlists/ExtraIcon.svelte';
   import { prompt } from '../widgets/dialogs';
   import { ejectDevice } from '../widgets/device/eject';
+  import { formatCapacity } from '../widgets/device/format';
 
   function go(section: SidebarSection): void {
     search.query = '';
@@ -96,18 +97,17 @@
 
 <nav class="sidebar">
   <div class="drag" data-tauri-drag-region></div>
+  <SidebarSearch />
+  <ServerSwitcher />
+  <SyncStatus />
   <div class="scroll">
-    <SidebarSearch />
-    <ServerSwitcher />
-    <SyncStatus />
-
     {@render header('LIBRARY')}
     {#each library as l (l.section)}{@render tile(l.icon, l.label, l.section, l.onclick)}{/each}
 
     <div class="gap"></div>
     <div class="header row">
       <span class="grow">PLAYLISTS</span>
-      <button class="hdr-btn" title="Import from Spotify" aria-label="Import from Spotify" onclick={() => go(SidebarSection.spotifyImport)}>
+      <button class="hdr-btn" title="Import from Spotify or Tidal" aria-label="Import from Spotify" onclick={() => go(SidebarSection.spotifyImport)}>
         <Icon name="cloud_download" size={14} />
       </button>
       <button class="hdr-btn" title="New Playlist" aria-label="New Playlist" onclick={createPlaylist}>
@@ -118,7 +118,7 @@
       {#each playlists.items as p (p.id)}
         {@const sel = selectedSection.value === SidebarSection.playlists && selectionNav.selectedPlaylistId === p.id}
         <button class="tile playlist" class:sel onclick={() => openPlaylist(p.id)}>
-          <span class="ic"><Icon name="queue_music" size={14} /></span>
+          <span class="ic" class:accent={sel}><Icon name="queue_music" size={14} /></span>
           <span class="label small">{p.name}</span>
         </button>
       {/each}
@@ -136,25 +136,39 @@
     {@render header('DEVICE')}
     {#if devices.list.length === 0}
       <div class="tile none">
-        <span class="ic"><ExtraIcon name="usb_off" size={16} /></span>
-        <span class="label">No device</span>
+        <span class="ic"><ExtraIcon name="usb_off" size={15} /></span>
+        <span class="label">No device connected</span>
       </div>
     {:else}
       {#each devices.list as d (d.path)}
         {@const sel = selectedSection.value === SidebarSection.device && devices.selected?.path === d.path}
+        {@const usedBytes = Math.max(0, d.totalBytes - d.availableBytes)}
+        {@const pct = d.totalBytes > 0 ? Math.min(100, Math.round((usedBytes / d.totalBytes) * 100)) : 0}
         <div class="tile device" class:sel>
-          <button class="device-main" onclick={() => openDevice(d.path)}>
-            <span class="ic" class:accent={sel}><Icon name="usb" size={16} /></span>
-            <span class="label">{d.label}</span>
-          </button>
-          <button class="eject" title="Eject" aria-label="Eject {d.label}" onclick={() => void ejectDevice(d.path)}>
-            <Icon name="eject" size={14} />
-          </button>
+          <div class="device-top">
+            <button class="device-main" onclick={() => openDevice(d.path)}>
+              <span class="ic" class:accent={sel || true}><Icon name="usb" size={15} /></span>
+              <span class="label dev-label">{d.label}</span>
+            </button>
+            <button class="eject" title="Eject" aria-label="Eject {d.label}" onclick={() => void ejectDevice(d.path)}>
+              <Icon name="eject" size={13} />
+            </button>
+          </div>
+          {#if d.totalBytes > 0}
+            <div class="dev-bar" aria-hidden="true">
+              <div class="dev-fill" style:width="{pct}%"></div>
+            </div>
+            <div class="dev-meta">
+              <span>{formatCapacity(usedBytes)} used</span>
+              <span>{formatCapacity(d.availableBytes)} free</span>
+            </div>
+          {/if}
         </div>
       {/each}
     {/if}
+  </div>
 
-    <div class="divider"></div>
+  <div class="footer">
     {@render tile('settings', 'Settings', SidebarSection.settings)}
   </div>
 </nav>
@@ -167,25 +181,26 @@
     background: var(--color-sidebar-overlay);
   }
   .drag {
-    height: 20px;
+    height: 44px;
     flex: none;
   }
   .scroll {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    padding-bottom: 8px;
+    padding: 0 2px 8px;
   }
   .header {
-    padding: 8px 16px 4px;
-    font-size: 10px;
+    padding: 10px 16px 5px;
+    font-size: 10.5px;
     font-weight: 600;
-    letter-spacing: 0.8px;
-    color: var(--color-text-secondary);
+    letter-spacing: 0.65px;
+    color: var(--color-text-tertiary);
   }
   .header.row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 4px;
     padding-right: 12px;
   }
   .grow {
@@ -194,58 +209,75 @@
   .hdr-btn {
     display: grid;
     place-items: center;
+    width: 22px;
+    height: 22px;
     padding: 0;
     border: none;
+    border-radius: 5px;
     background: none;
     color: var(--color-text-secondary);
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) ease,
+      color var(--dur-fast) ease;
   }
   .hdr-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
     color: var(--color-text-primary);
   }
   .gap {
-    height: 16px;
+    height: 12px;
   }
   .loading {
-    padding: 16px;
+    padding: 12px 16px;
   }
   .tile {
     display: flex;
     align-items: center;
-    gap: 8px;
-    width: calc(100% - 16px);
-    height: 32px;
-    margin: 1px 8px;
-    padding: 0 16px;
+    gap: 9px;
+    width: calc(100% - 20px);
+    height: 31px;
+    margin: 1px 10px;
+    padding: 0 10px;
     border: none;
-    border-radius: 6px;
+    border-radius: 8px;
     background: transparent;
     color: var(--color-text-secondary);
     font: inherit;
     font-size: 13px;
     text-align: left;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) ease,
+      color var(--dur-fast) ease;
   }
-  button.tile:hover,
-  .device:hover {
-    background: rgba(255, 255, 255, 0.05);
+  button.tile:hover {
+    background: var(--color-surface-hover);
+    color: var(--color-text-primary);
   }
   .tile.sel,
   .tile.sel:hover {
     background: var(--color-selection-background);
-    color: var(--color-text-primary);
+    color: #fff;
     font-weight: 500;
   }
   .tile.playlist {
-    height: 28px;
+    height: 29px;
   }
   .tile.playlist.sel {
-    font-weight: normal;
+    font-weight: 500;
   }
   .ic {
     display: grid;
     place-items: center;
     color: var(--color-text-secondary);
+    transition: color var(--dur-fast) ease;
   }
-  .ic.accent {
+  button.tile:hover .ic {
+    color: var(--color-text-primary);
+  }
+  .ic.accent,
+  button.tile.sel .ic {
     color: var(--color-accent);
   }
   .label {
@@ -256,13 +288,37 @@
     white-space: nowrap;
   }
   .label.small {
-    font-size: 12px;
+    font-size: 12.5px;
   }
   .none {
-    opacity: 0.4;
+    opacity: 0.48;
+    cursor: default;
   }
-  .device {
-    padding-right: 8px;
+  .tile.device {
+    height: auto;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    padding: 8px 10px;
+    margin-top: 3px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--color-border-subtle);
+    cursor: default;
+  }
+  .tile.device:hover {
+    background: rgba(255, 255, 255, 0.075);
+    border-color: var(--color-glass-border);
+  }
+  .tile.device.sel,
+  .tile.device.sel:hover {
+    background: var(--color-selection-background);
+    border-color: var(--color-accent-border);
+  }
+  .device-top {
+    display: flex;
+    align-items: center;
+    gap: 4px;
   }
   .device-main {
     display: flex;
@@ -270,29 +326,61 @@
     gap: 8px;
     flex: 1;
     min-width: 0;
-    height: 100%;
+    height: 24px;
     padding: 0;
     border: none;
     background: none;
-    color: inherit;
+    color: var(--color-text-primary);
     font: inherit;
     text-align: left;
+    cursor: pointer;
+  }
+  .dev-label {
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .dev-bar {
+    height: 4px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.1);
+    margin: 7px 0 4px;
+    overflow: hidden;
+  }
+  .dev-fill {
+    height: 100%;
+    border-radius: 2px;
+    background: linear-gradient(90deg, var(--color-accent), #5ac8fa);
+    transition: width 0.3s ease;
+  }
+  .dev-meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--color-text-secondary);
+    font-variant-numeric: tabular-nums;
   }
   .eject {
     display: grid;
     place-items: center;
-    padding: 4px;
+    width: 22px;
+    height: 22px;
+    padding: 0;
     border: none;
-    border-radius: 4px;
+    border-radius: 5px;
     background: none;
-    color: inherit;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) ease,
+      color var(--dur-fast) ease;
   }
   .eject:hover {
-    background: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--color-text-primary);
   }
-  .divider {
-    height: 1px;
-    margin: 16px 0 15px;
-    background: var(--color-glass-border);
+  .footer {
+    flex: none;
+    padding: 8px 2px 10px;
+    border-top: 1px solid var(--color-border-subtle);
   }
 </style>

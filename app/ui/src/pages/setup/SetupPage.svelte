@@ -58,10 +58,30 @@
   }
 </script>
 
-<div class="setup">
+<div class="setup" data-tauri-drag-region>
   <div class="column">
+    <svg class="brand-icon" viewBox="0 0 1024 1024" aria-hidden="true">
+      <defs>
+        <linearGradient id="setupTi" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#F0F1F5" />
+          <stop offset="100%" stop-color="#B6BBC7" />
+        </linearGradient>
+        <linearGradient id="setupWh" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#33353D" />
+          <stop offset="100%" stop-color="#111216" />
+        </linearGradient>
+        <linearGradient id="setupCo" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#3EA4FF" />
+          <stop offset="50%" stop-color="#0A84FF" />
+          <stop offset="100%" stop-color="#0052C2" />
+        </linearGradient>
+      </defs>
+      <rect x="100" y="100" width="824" height="824" rx="190" fill="url(#setupTi)" />
+      <circle cx="512" cy="512" r="310" fill="url(#setupWh)" />
+      <circle cx="512" cy="512" r="115" fill="url(#setupCo)" />
+    </svg>
     <h1>dapper</h1>
-    <p class="tagline">Transfer music from Navidrome to your DAP</p>
+    <p class="tagline">Stream from Navidrome and sync music to your DAP</p>
 
     <form class="card" onsubmit={connect} novalidate>
       <h2>Connect to Navidrome</h2>
@@ -98,27 +118,35 @@
     inset: 0;
     overflow: auto;
     display: flex;
-    background: var(--color-background);
+    background:
+      radial-gradient(circle at 50% 22%, rgba(10, 132, 255, 0.16), transparent 52%),
+      var(--color-background);
     /* Clears the transparent macOS titlebar. */
     padding: 28px 32px 0;
   }
   .column {
     width: 400px;
     margin: auto;
-    padding: 48px 0;
+    padding: 36px 0;
     display: flex;
     flex-direction: column;
     align-items: stretch;
   }
+  .brand-icon {
+    width: 72px;
+    height: 72px;
+    margin: 0 auto 12px;
+    filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.48));
+  }
   h1 {
     margin: 0;
     text-align: center;
-    font-size: 36px;
+    font-size: 32px;
     font-weight: 700;
-    letter-spacing: -1.5px;
+    letter-spacing: -1.2px;
   }
   .tagline {
-    margin: 6px 0 40px;
+    margin: 6px 0 28px;
     text-align: center;
     font-size: 13px;
     color: var(--color-text-secondary);
@@ -126,35 +154,40 @@
   .card {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 28px;
-    background: var(--color-surface);
+    gap: 14px;
+    padding: 26px;
+    background: rgba(30, 30, 35, 0.88);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
     border: 1px solid var(--color-glass-border);
-    border-radius: 12px;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+    border-radius: 16px;
+    box-shadow:
+      0 24px 60px rgba(0, 0, 0, 0.48),
+      inset 0 1px 0 var(--color-specular-top);
   }
   h2 {
-    margin: 0 0 8px;
+    margin: 0 0 4px;
     font-size: 15px;
     font-weight: 600;
+    letter-spacing: -0.2px;
   }
   .connect {
     display: flex;
     flex-direction: column;
-    margin-top: 12px;
+    margin-top: 8px;
   }
   .connect :global(button) {
-    height: 44px;
-    font-size: 14px;
+    height: 40px;
+    font-size: 13.5px;
     font-weight: 600;
   }
   .connect :global(svg) {
     color: #fff;
   }
   .footer {
-    margin: 20px 0 0;
+    margin: 18px 0 0;
     text-align: center;
     font-size: 11px;
-    color: var(--color-text-secondary);
+    color: var(--color-text-tertiary);
   }
 </style>

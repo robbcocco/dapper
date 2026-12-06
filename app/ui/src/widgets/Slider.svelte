@@ -42,32 +42,40 @@
     appearance: none;
     -webkit-appearance: none;
     width: 100%;
-    height: 14px;
+    height: 16px;
     margin: 0;
     background: transparent;
+    cursor: pointer;
   }
   .sl::-webkit-slider-runnable-track {
-    height: 2px;
-    border-radius: 1px;
-    background: linear-gradient(to right, var(--color-text-primary) var(--pct), rgba(255, 255, 255, 0.2) var(--pct));
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(to right, var(--color-text-primary) var(--pct), rgba(255, 255, 255, 0.15) var(--pct));
+    transition: height var(--dur-fast) ease;
   }
   .sl::-webkit-slider-thumb {
     -webkit-appearance: none;
-    width: 10px;
-    height: 10px;
-    margin-top: -4px;
+    width: 11px;
+    height: 11px;
+    margin-top: -3.5px;
     border-radius: 50%;
     background: #fff;
+    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.5);
     opacity: 0;
-    transition: opacity 0.1s;
+    transform: scale(0.75);
+    transition:
+      opacity var(--dur-fast) ease,
+      transform var(--dur-fast) var(--ease-out);
   }
   .sl:hover::-webkit-slider-thumb,
   .sl:active::-webkit-slider-thumb,
   .sl:focus-visible::-webkit-slider-thumb {
     opacity: 1;
+    transform: scale(1);
   }
   .sl:disabled {
-    opacity: 0.4;
+    opacity: 0.35;
+    cursor: default;
   }
   .sl:focus {
     outline: none;

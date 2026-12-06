@@ -59,10 +59,10 @@
     }
     const r = button?.getBoundingClientRect();
     if (!r) return;
-    // Popup's bottom-right corner sits on the icon and extends up-and-left.
+    // Open cleanly above the bottom bar instead of covering the button.
     anchor = {
-      right: Math.max(8, window.innerWidth - (r.left + r.width / 2)),
-      bottom: Math.max(8, window.innerHeight - (r.top + r.height / 2)),
+      right: Math.max(12, window.innerWidth - r.right),
+      bottom: Math.max(12, window.innerHeight - r.top + 14),
     };
     open = true;
   }
@@ -105,7 +105,8 @@
     bind:this={button}
     type="button"
     class="tb"
-    title={hasActive ? `Transferring ${active} file${active === 1 ? '' : 's'}…` : 'Transfer complete — tap for details'}
+    class:active={hasActive}
+    title={hasActive ? `Transferring ${active} file${active === 1 ? '' : 's'}…` : 'Transfer complete — click for details'}
     aria-label="Transfer queue"
     aria-expanded={open}
     onclick={toggle}
@@ -118,11 +119,12 @@
           r={R}
           fill="none"
           stroke="var(--color-accent)"
-          stroke-width="1.5"
+          stroke-width="1.6"
           stroke-dasharray={progress > 0 ? `${Math.min(progress, 1) * C} ${C}` : `${C * 0.3} ${C}`}
           transform="rotate(-90 7 7)"
         />
       </svg>
+      <span class="tb-pct">{Math.round(Math.min(progress, 1) * 100)}%</span>
     {:else}
       <span class="done"><Icon name="cloud_done" size={15} /></span>
     {/if}
@@ -218,36 +220,56 @@
 
 {#snippet statusIcon(status: TransferTask['status'])}
   {#if status === 'completed'}
-    <Icon name="check_circle" size={13} color="#4caf50" />
+    <Icon name="check_circle" size={14} color="var(--color-success)" />
   {:else if status === 'failed'}
-    <Icon name="error" size={13} color="#ff5252" />
+    <Icon name="error" size={14} color="var(--color-danger)" />
   {:else if status === 'inProgress'}
-    <Icon name="sync" size={13} color="var(--color-accent)" />
+    <Icon name="sync" size={14} color="var(--color-accent)" />
   {:else}
-    <Icon name="schedule" size={13} color="var(--color-text-secondary)" />
+    <Icon name="schedule" size={14} color="var(--color-text-secondary)" />
   {/if}
 {/snippet}
 
 <style>
   .placeholder {
     display: inline-block;
-    width: 28px;
+    width: 4px;
     height: 28px;
     flex: none;
   }
   .tb {
-    display: inline-grid;
-    place-items: center;
-    width: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 28px;
     height: 28px;
     flex: none;
-    padding: 0;
-    border: none;
-    border-radius: 6px;
+    padding: 0 6px;
+    border: 1px solid transparent;
+    border-radius: 8px;
     background: transparent;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) ease,
+      border-color var(--dur-fast) ease;
+  }
+  .tb.active {
+    padding: 0 8px;
+    background: var(--color-selection-background);
+    border-color: var(--color-accent-border);
   }
   .tb:hover {
     background: rgba(255, 255, 255, 0.08);
+  }
+  .tb.active:hover {
+    background: rgba(10, 132, 255, 0.24);
+  }
+  .tb-pct {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--color-accent-hover);
+    font-variant-numeric: tabular-nums;
   }
   .ring {
     animation: spin 3s linear infinite;
@@ -267,11 +289,22 @@
     z-index: 900;
     display: flex;
     flex-direction: column;
-    background: var(--color-surface);
+    background: rgba(30, 30, 35, 0.94);
+    backdrop-filter: blur(28px);
+    -webkit-backdrop-filter: blur(28px);
     border: 1px solid var(--color-glass-border);
     border-radius: var(--menu-radius);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    box-shadow:
+      0 18px 48px rgba(0, 0, 0, 0.58),
+      inset 0 1px 0 var(--color-specular-top);
     overflow: hidden;
+    animation: pop-up 0.16s var(--ease-out);
+  }
+  @keyframes pop-up {
+    from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.97);
+    }
   }
   .head {
     display: flex;

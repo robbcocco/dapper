@@ -2,10 +2,8 @@
   import IconButton from '../../widgets/IconButton.svelte';
   import Icon from '../../widgets/Icon.svelte';
   import Slider from '../../widgets/Slider.svelte';
-  import Glyph from './Glyph.svelte';
+  import Spinner from '../../widgets/Spinner.svelte';
   import { player } from '../../lib/stores/player.svelte';
-
-  const dim = 'color-mix(in srgb, var(--color-text-secondary) 60%, transparent)';
 
   const hasSong = $derived(player.state.currentSong !== null);
   const repeat = $derived(player.state.repeatMode);
@@ -28,21 +26,22 @@
   <div class="transport">
     <IconButton
       icon="shuffle"
-      size={16}
+      size={15}
       label="Shuffle"
       active={player.state.isShuffled}
-      color={player.state.isShuffled ? undefined : dim}
+      color={player.state.isShuffled ? undefined : 'var(--color-text-secondary)'}
       onclick={player.toggleShuffle}
     />
     <IconButton
       icon="skip_previous"
-      size={22}
+      size={17}
       label="Previous"
-      color="var(--color-text-secondary)"
+      color="var(--color-text-primary)"
       disabled={!player.hasPrevious}
       onclick={player.previous}
     />
     <button
+      type="button"
       class="play"
       class:enabled={hasSong}
       disabled={!hasSong}
@@ -51,25 +50,25 @@
       onclick={player.toggle}
     >
       {#if player.state.isBuffering}
-        <Icon name="hourglass" size={34} />
+        <Spinner size={16} stroke={2.2} />
       {:else}
-        <Glyph name={player.state.isPlaying ? 'pause_circle' : 'play_circle'} size={34} />
+        <Icon name={player.state.isPlaying ? 'pause' : 'play'} size={16} color="currentColor" />
       {/if}
     </button>
     <IconButton
       icon="skip_next"
-      size={22}
+      size={17}
       label="Next"
-      color="var(--color-text-secondary)"
+      color="var(--color-text-primary)"
       disabled={!player.hasNext}
       onclick={player.next}
     />
     <IconButton
       icon={repeat === 'one' ? 'repeat_one' : 'repeat'}
-      size={16}
+      size={15}
       label={repeat === 'none' ? 'Repeat off' : repeat === 'all' ? 'Repeat all' : 'Repeat one'}
       active={repeat !== 'none'}
-      color={repeat === 'none' ? dim : undefined}
+      color={repeat === 'none' ? 'var(--color-text-secondary)' : undefined}
       onclick={player.cycleRepeat}
     />
   </div>
@@ -87,50 +86,74 @@
         }}
       />
     </div>
-    <span class="time">{hasSong ? fmt(total) : '0:00'}</span>
+    <span class="time right">{hasSong ? fmt(total) : '0:00'}</span>
   </div>
 </div>
 
 <style>
   .controls {
     height: 100%;
-    padding: 0 20px;
+    padding: 0 8px;
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: 2px;
+    gap: 3px;
   }
   .transport {
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 4px;
+    gap: 6px;
   }
   .play {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
     display: grid;
     place-items: center;
     padding: 0;
     border: none;
-    background: none;
-    color: color-mix(in srgb, var(--color-text-secondary) 30%, transparent);
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--color-text-tertiary);
+    cursor: default;
+    transition:
+      transform var(--dur-fast) var(--ease-out),
+      background var(--dur-fast) ease,
+      box-shadow var(--dur-fast) ease;
   }
   .play.enabled {
-    color: var(--color-text-primary);
+    background: #fff;
+    color: #111114;
+    cursor: pointer;
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.38);
+  }
+  .play.enabled:hover {
+    transform: scale(1.06);
+  }
+  .play.enabled:active {
+    transform: scale(0.95);
+  }
+  .play :global(.sp) {
+    color: #111114;
   }
   .play:focus-visible {
     outline: 2px solid var(--color-accent);
-    border-radius: 50%;
+    outline-offset: 2px;
   }
   .seek {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
   }
   .time {
     flex: none;
+    width: 30px;
     font-size: 10px;
     color: var(--color-text-secondary);
     font-variant-numeric: tabular-nums;
+  }
+  .time.right {
+    text-align: right;
   }
   .track {
     flex: 1;
@@ -139,16 +162,11 @@
     align-items: center;
     height: 16px;
   }
-  /* Seek progress is accent-coloured (bottom_bar_widget.dart SliderTheme). */
   .track :global(input[type='range'])::-webkit-slider-runnable-track {
     background: linear-gradient(
       to right,
       var(--color-accent) var(--pct),
-      var(--color-surface-variant) var(--pct)
+      rgba(255, 255, 255, 0.14) var(--pct)
     );
-  }
-  .track :global(input[type='range'])::-webkit-slider-thumb {
-    background: var(--color-accent);
-    opacity: 1;
   }
 </style>

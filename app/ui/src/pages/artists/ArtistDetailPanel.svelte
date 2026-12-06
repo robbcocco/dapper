@@ -92,7 +92,7 @@
     });
     return out;
   });
-  const rowHeight = (i: number): number => (rows[i]?.kind === 'album' ? 82 : 40);
+  const rowHeight = (i: number): number => (rows[i]?.kind === 'album' ? 84 : 42);
 
   let lastRange: [number, number] | null = null;
   function ensureFull(start: number, end: number): void {
@@ -343,11 +343,15 @@
     display: flex;
     align-items: center;
     gap: 14px;
-    padding: 10px 16px 0 28px;
-    cursor: default;
+    padding: 10px 18px 2px 24px;
+    cursor: pointer;
+    transition: background var(--dur-fast) ease;
+  }
+  .album:hover {
+    background: rgba(255, 255, 255, 0.025);
   }
   .album:not(.first) {
-    border-top: 1px solid var(--color-divider);
+    border-top: 1px solid var(--color-border-subtle);
   }
   .album-meta {
     flex: 1;
@@ -375,6 +379,7 @@
     left: 0;
     right: 0;
     bottom: var(--scroll-bottom-inset);
+    pointer-events: none;
   }
   .center {
     height: 100%;

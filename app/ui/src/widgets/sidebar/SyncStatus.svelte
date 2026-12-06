@@ -43,7 +43,7 @@
   <div class="sync-status" class:error={!s.running && !!s.error}>
     {#if s.running}
       <div class="line">
-        <Icon name="sync" size={12} />
+        <span class="spin"><Icon name="sync" size={12} color="var(--color-accent)" /></span>
         <span class="text">Syncing library{phases[s.phase] ? ` · ${phases[s.phase]}` : ''}{s.total ? ` ${s.done}/${s.total}` : ''}</span>
       </div>
       <ProgressBar value={fraction} height={2} />
@@ -65,19 +65,29 @@
   .sync-status {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    margin: 0 16px 4px;
+    gap: 5px;
+    margin: 2px 14px 8px;
     font-size: 11px;
     color: var(--color-text-secondary);
   }
   .sync-status.error {
-    color: #ff6b6b;
+    color: var(--color-danger);
   }
   .line {
     display: flex;
     align-items: center;
     gap: 6px;
     min-height: 18px;
+  }
+  .spin {
+    display: grid;
+    place-items: center;
+    animation: sync-spin 1.1s linear infinite;
+  }
+  @keyframes sync-spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
   .text {
     flex: 1;
@@ -89,14 +99,23 @@
   .refresh {
     display: grid;
     place-items: center;
+    width: 20px;
+    height: 20px;
     padding: 0;
     border: none;
+    border-radius: 5px;
     background: none;
     color: var(--color-text-secondary);
     opacity: 0.7;
+    cursor: pointer;
+    transition:
+      opacity var(--dur-fast) ease,
+      background var(--dur-fast) ease,
+      color var(--dur-fast) ease;
   }
   .refresh:hover {
     opacity: 1;
+    background: rgba(255, 255, 255, 0.08);
     color: var(--color-text-primary);
   }
 </style>

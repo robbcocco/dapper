@@ -1,35 +1,58 @@
 :root {
-  /* lib/core/theme/color_tokens.dart */
-  --color-background: #1c1c1e;
-  --color-surface: #2c2c2e;
-  --color-surface-variant: #3a3a3c;
-  --color-sidebar-overlay: rgba(0, 0, 0, 0.157);
-  --color-glass-border: rgba(255, 255, 255, 0.094);
-  --color-accent: #0a84ff;
-  --color-selection-background: rgba(10, 132, 255, 0.18);
-  --color-text-primary: #ffffff;
-  --color-text-secondary: #8e8e93;
-  --color-divider: rgba(255, 255, 255, 0.125);
-  --color-bottom-bar: rgba(28, 28, 30, 0.702);
-  --color-scrollbar-thumb: rgba(142, 142, 147, 0.3);
+  /* Surfaces */
+  --color-background: #141416;
+  --color-surface: #1e1e21;
+  --color-surface-variant: #2a2a2f;
+  --color-surface-hover: rgba(255, 255, 255, 0.06);
+  --color-sidebar-overlay: rgba(20, 20, 24, 0.56);
+  --color-bottom-bar: rgba(26, 26, 31, 0.8);
 
-  /* lib/core/constants/app_constants.dart */
-  --sidebar-width: 220px;
-  --artist-tree-width: 200px;
-  --bottom-bar-height: 72px;
-  --scroll-bottom-inset: calc(var(--bottom-bar-height) + 16px);
+  /* Borders & Specular Highlights */
+  --color-border-subtle: rgba(255, 255, 255, 0.065);
+  --color-glass-border: rgba(255, 255, 255, 0.11);
+  --color-specular-top: rgba(255, 255, 255, 0.14);
+  --color-divider: rgba(255, 255, 255, 0.075);
+
+  /* Brand & Semantic Palette (macOS Dark calibrated) */
+  --color-accent: #0a84ff;
+  --color-accent-hover: #389bff;
+  --color-selection-background: rgba(10, 132, 255, 0.17);
+  --color-accent-border: rgba(10, 132, 255, 0.34);
+  --color-success: #30d158;
+  --color-warning: #ff9f0a;
+  --color-danger: #ff453a;
+  --color-favorite: #ff375f;
+  --color-rating: #ffd60a;
+
+  /* Typography */
+  --color-text-primary: rgba(255, 255, 255, 0.94);
+  --color-text-secondary: rgba(235, 235, 245, 0.56);
+  --color-text-tertiary: rgba(235, 235, 245, 0.34);
+  --color-scrollbar-thumb: rgba(255, 255, 255, 0.16);
+
+  /* Layout Metrics */
+  --sidebar-width: 236px;
+  --artist-tree-width: 224px;
+  --inspector-width: 310px;
+  --bottom-bar-height: 70px;
+  --scroll-bottom-inset: calc(var(--bottom-bar-height) + 24px);
   --album-card-size: 180px;
 
-  /* app_shell.dart floating cards */
-  --shell-margin: 8px;
+  /* Geometry & Elevation */
+  --shell-margin: 12px;
   --card-radius: 12px;
-  --bar-radius: 14px;
-  --card-shadow: 0 6px 18px -2px rgba(0, 0, 0, 0.28);
-  --dialog-radius: 14px;
-  --menu-radius: 10px;
+  --bar-radius: 16px;
+  --card-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), inset 0 1px 0 var(--color-specular-top);
+  --dialog-radius: 16px;
+  --menu-radius: 12px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-fast: 120ms;
+  --dur-med: 200ms;
 
   color-scheme: dark;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
   font-size: 13px;
   color: var(--color-text-primary);
   -webkit-font-smoothing: antialiased;
@@ -44,7 +67,7 @@ body {
   margin: 0;
   height: 100%;
   overflow: hidden;
-  /* Transparent so the native vibrancy/Mica shows behind the glass cards. */
+  /* Transparent so the native vibrancy/Mica shows behind the sidebar glass. */
   background: transparent;
   user-select: none;
   -webkit-user-select: none;
@@ -63,13 +86,25 @@ textarea,
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 ::-webkit-scrollbar-thumb {
   background: var(--color-scrollbar-thumb);
   border-radius: 4px;
 }
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+@keyframes dapper-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
 }

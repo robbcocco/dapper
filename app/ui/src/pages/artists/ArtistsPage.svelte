@@ -1,9 +1,11 @@
 <script lang="ts">
   import CoverArt from '../../widgets/CoverArt.svelte';
+  import EmptyState from '../../widgets/EmptyState.svelte';
   import LibraryEmpty from '../../widgets/library/LibraryEmpty.svelte';
   import ErrorRetry from '../../widgets/ErrorRetry.svelte';
   import Spinner from '../../widgets/Spinner.svelte';
   import SyncDot from '../../widgets/SyncDot.svelte';
+  import TextField from '../../widgets/TextField.svelte';
   import VirtualList from '../../widgets/VirtualList.svelte';
   import { playArtist, transferLabel, transferArtist } from '../../widgets/library/actions';
   import { Resource } from '../../widgets/library/resource.svelte';
@@ -44,6 +46,13 @@
     libraryNav.artistId !== null ? (artists.value?.find((a) => a.id === libraryNav.artistId) ?? null) : null,
   );
 
+  let filter = $state('');
+  const filteredArtists = $derived.by(() => {
+    const all = artists.value ?? [];
+    const q = filter.trim().toLowerCase();
+    return q === '' ? all : all.filter((a) => a.name.toLowerCase().includes(q));
+  });
+
   function select(a: Artist): void {
     libraryNav.artistId = a.id;
     libraryNav.albumId = null;
@@ -65,29 +74,37 @@
 </script>
 
 {#if artists.value}
-  {@const list = artists.value}
+  {@const list = filteredArtists}
   <div class="page">
     <div class="list">
-      {#if list.length === 0}
+      <div class="list-head" data-tauri-drag-region>
+        <div class="list-title">Artists <span class="cnt">{artists.value.length}</span></div>
+        <TextField search bind:value={filter} placeholder="Filter artists…" />
+      </div>
+      {#if artists.value.length === 0}
         <LibraryEmpty icon="person" title="No artists" />
+      {:else if list.length === 0}
+        <div class="center empty">No matching artists</div>
       {:else}
-        <VirtualList count={list.length} rowHeight={52} paddingTop={8}>
-          {#snippet row(i: number)}
-            {@const a = list[i]!}
-            {@const sync = devices.selected ? libraryStatus.artistSync[a.id] : undefined}
-            <button
-              type="button"
-              class="tile"
-              class:selected={a.id === libraryNav.artistId}
-              onclick={() => select(a)}
-              oncontextmenu={(e) => void artistMenu(e, a)}
-            >
-              <CoverArt coverArtId={a.coverArtId} size={68} radius={17} display="34px" />
-              <span class="name">{a.name}</span>
-              {#if sync}<span class="dot"><SyncDot state={sync} size={6} /></span>{/if}
-            </button>
-          {/snippet}
-        </VirtualList>
+        <div class="list-body">
+          <VirtualList count={list.length} rowHeight={50} paddingTop={6}>
+            {#snippet row(i: number)}
+              {@const a = list[i]!}
+              {@const sync = devices.selected ? libraryStatus.artistSync[a.id] : undefined}
+              <button
+                type="button"
+                class="tile"
+                class:selected={a.id === libraryNav.artistId}
+                onclick={() => select(a)}
+                oncontextmenu={(e) => void artistMenu(e, a)}
+              >
+                <CoverArt coverArtId={a.coverArtId} size={68} radius={17} display="34px" />
+                <span class="name">{a.name}</span>
+                {#if sync}<span class="dot"><SyncDot state={sync} size={6} /></span>{/if}
+              </button>
+            {/snippet}
+          </VirtualList>
+        </div>
       {/if}
     </div>
     <div class="vline"></div>
@@ -104,7 +121,7 @@
           />
         {/key}
       {:else}
-        <div class="center empty">Select an artist</div>
+        <EmptyState icon="person" title="Select an artist" message="Choose an artist from the list to browse their discography." />
       {/if}
     </div>
   </div>
@@ -122,11 +139,41 @@
   .list {
     width: var(--artist-tree-width);
     flex: none;
+    display: flex;
+    flex-direction: column;
+    background: rgba(255, 255, 255, 0.012);
+  }
+  .list-head {
+    flex: none;
+    padding: 14px 10px 10px;
+    border-bottom: 1px solid var(--color-border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .list-title {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 0 4px;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+  }
+  .cnt {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--color-text-tertiary);
+    font-variant-numeric: tabular-nums;
+  }
+  .list-body {
+    flex: 1;
+    min-height: 0;
   }
   .vline {
     width: 1px;
     flex: none;
-    background: var(--color-glass-border);
+    background: var(--color-border-subtle);
   }
   .detail {
     flex: 1;
@@ -137,7 +184,7 @@
     align-items: center;
     gap: 10px;
     width: calc(100% - 12px);
-    height: 48px;
+    height: 46px;
     margin: 2px 6px;
     padding: 0 10px;
     border: none;
@@ -146,10 +193,19 @@
     font: inherit;
     text-align: left;
     color: var(--color-text-secondary);
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) ease,
+      color var(--dur-fast) ease;
   }
-  .tile.selected {
-    background: var(--color-selection-background);
+  .tile:hover {
+    background: var(--color-surface-hover);
     color: var(--color-text-primary);
+  }
+  .tile.selected,
+  .tile.selected:hover {
+    background: var(--color-selection-background);
+    color: #fff;
     font-weight: 500;
   }
   .name {
@@ -170,7 +226,7 @@
     place-items: center;
   }
   .empty {
-    font-size: 14px;
+    font-size: 12.5px;
     color: var(--color-text-secondary);
   }
 </style>

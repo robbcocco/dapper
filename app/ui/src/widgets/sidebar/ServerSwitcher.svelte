@@ -50,9 +50,9 @@
 
 {#if servers.length > 0}
   <button class="switcher" onclick={openMenu}>
-    <ExtraIcon name="dns" size={13} />
+    <span class="dot" class:online={active !== null}></span>
     <span class="name" class:none={active === null}>{active?.name ?? 'No Server'}</span>
-    <ExtraIcon name="unfold_more" size={12} />
+    <ExtraIcon name="unfold_more" size={13} />
   </button>
 {/if}
 
@@ -60,20 +60,36 @@
   .switcher {
     display: flex;
     align-items: center;
-    gap: 6px;
-    width: calc(100% - 16px);
-    height: 32px;
-    margin: 4px 8px 0;
-    padding: 0 16px;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
+    gap: 8px;
+    width: calc(100% - 24px);
+    height: 34px;
+    margin: 2px 12px 4px;
+    padding: 0 10px;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.045);
     color: var(--color-text-secondary);
     font: inherit;
     text-align: left;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) ease,
+      border-color var(--dur-fast) ease;
   }
   .switcher:hover {
-    background: rgba(255, 255, 255, 0.05);
+    background: rgba(255, 255, 255, 0.085);
+    border-color: var(--color-glass-border);
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--color-text-tertiary);
+  }
+  .dot.online {
+    background: var(--color-success);
+    box-shadow: 0 0 8px rgba(48, 209, 88, 0.5);
   }
   .name {
     flex: 1;
@@ -82,10 +98,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 12px;
-    font-weight: 500;
+    font-weight: 600;
     color: var(--color-text-primary);
   }
   .name.none {
     color: var(--color-text-secondary);
+    font-weight: 400;
   }
 </style>

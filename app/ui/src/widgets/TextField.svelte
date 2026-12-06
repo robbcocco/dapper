@@ -43,33 +43,44 @@
   .tf {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 5px;
     min-width: 0;
   }
   .label {
-    font-size: 12px;
+    font-size: 11.5px;
+    font-weight: 500;
     color: var(--color-text-secondary);
   }
   .box {
     display: flex;
     align-items: center;
-    gap: 6px;
-    height: 30px;
+    gap: 7px;
+    height: 32px;
     padding: 0 10px;
-    border-radius: 7px;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid var(--color-glass-border);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid var(--color-border-subtle);
     color: var(--color-text-secondary);
+    transition:
+      border-color var(--dur-fast) ease,
+      background var(--dur-fast) ease,
+      box-shadow var(--dur-fast) ease;
+  }
+  .box:hover {
+    background: rgba(255, 255, 255, 0.08);
   }
   .box:focus-within {
+    background: rgba(255, 255, 255, 0.08);
     border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.2);
   }
   .search {
-    border-radius: 15px;
-    height: 28px;
+    border-radius: 8px;
+    height: 30px;
   }
   .invalid {
-    border-color: #ff453a;
+    border-color: var(--color-danger);
+    box-shadow: 0 0 0 3px rgba(255, 69, 58, 0.18);
   }
   input {
     flex: 1;
@@ -81,18 +92,24 @@
     color: var(--color-text-primary);
   }
   input::placeholder {
-    color: var(--color-text-secondary);
+    color: var(--color-text-tertiary);
   }
   .clear {
     display: grid;
     place-items: center;
-    padding: 0;
+    padding: 2px;
     border: none;
+    border-radius: 50%;
     background: none;
     color: var(--color-text-secondary);
+    cursor: pointer;
+    transition: color var(--dur-fast) ease;
+  }
+  .clear:hover {
+    color: var(--color-text-primary);
   }
   .error {
     font-size: 11px;
-    color: #ff453a;
+    color: var(--color-danger);
   }
 </style>
